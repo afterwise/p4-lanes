@@ -16,12 +16,12 @@ PowerShell and the p4 command line on the PATH.
 ## The lanes
 
 - The lanes, several at once and pooled, live in the lanes' folder: the user's client's root with
-  -lanes appended (`D:\Projects` -> `D:\Projects-lanes`), outside that root, so the user's
-  reconcile or clean never sees a lane's files.
+  -lanes appended (`D:\Projects\UnrealGame` -> `D:\Projects\UnrealGame-lanes`), outside that root,
+  so the user's reconcile or clean never sees a lane's files.
 - Every lane builds on the user's own workspace, the base (the project's folder in it:
   `D:\Projects\UnrealGame`), at its revisions (synced to `@<the user's client>`). Each is a folder
-  of its own (`<root>-lanes\lane-<n>`: `D:\Projects-lanes\lane-1`, `lane-2`, ...) with a narrow
-  classic client, `<user>-lane-<n>` (a stream client can't be narrowed when its stream is locked):
+  of its own (`<root>-lanes\lane-<n>`: `D:\Projects\UnrealGame-lanes\lane-1`, `lane-2`, ...) with a
+  narrow classic client, `<user>-lane-<n>` (a stream client can't be narrowed when its stream is locked):
   real folders for the folders the task changes (synced, so p4 edit and shelve work) and for the
   lane's own build folders (every Intermediate, every Binaries and every Saved, the engine's, the
   projects' and the plugins'); every other folder is a junction into the base.
@@ -50,7 +50,7 @@ PowerShell and the p4 command line on the PATH.
 In this skill's folder (its head says the rest):
 
 ```
-powershell -ExecutionPolicy Bypass -File "<this skill's folder>\p4-lane.ps1" make -Lane D:\Projects-lanes\lane-1 -Client <user>-lane-1 -Base <the project's folder in the user's workspace> -Folders <the task's folders, depot-relative, comma-separated> -Task <the task's id> -Agent <the subagent's id>
+powershell -ExecutionPolicy Bypass -File "<this skill's folder>\p4-lane.ps1" make -Lane D:\Projects\UnrealGame-lanes\lane-1 -Client <user>-lane-1 -Base <the project's folder in the user's workspace> -Folders <the task's folders, depot-relative, comma-separated> -Task <the task's id> -Agent <the subagent's id>
 p4-lane.ps1 verify  -Lane <lane>               no build folder resolves outside the lane
 p4-lane.ps1 release -Lane <lane>               the lock released (its date kept for prune)
 p4-lane.ps1 list    [-Root <lanes' folder> | -Base <base>]   each lane: client, lock, task, last release

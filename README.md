@@ -5,8 +5,8 @@ Git has worktrees for this; Perforce doesn't, so each agent gets a **lane**: a f
 client of its own, beside your workspace, that builds on it.
 
 - **Outside your workspace.** The lanes live beside your client's root, in the same path with
-  `-lanes` added (`D:\Projects` gives `D:\Projects-lanes\lane-1`, `lane-2`, ...), so your reconcile or
-  clean never sees their files.
+  `-lanes` added (`D:\Projects\UnrealGame` gives `D:\Projects\UnrealGame-lanes\lane-1`, `lane-2`,
+  ...), so your reconcile or clean never sees their files.
 - **Linked into it.** Most of a lane's folders are junctions into your workspace: it reads your
   files rather than copying them. Only the folders its task changes are real, synced through its own
   client at your revisions, so the agent can open, edit and shelve them.
@@ -51,8 +51,8 @@ The script is found beside `SKILL.md`, so keep the two together.
 You ask your agent for two changes in `D:\Projects\UnrealGame`. It makes or reuses a lane for each:
 
 ```
-powershell -ExecutionPolicy Bypass -File "%USERPROFILE%\.claude\skills\p4-lanes\p4-lane.ps1" make -Lane D:\Projects-lanes\lane-1 -Client <user>-lane-1 -Base D:\Projects\UnrealGame -Folders Game/Source/Inventory -Task 12 -Agent inv
-powershell -ExecutionPolicy Bypass -File "%USERPROFILE%\.claude\skills\p4-lanes\p4-lane.ps1" make -Lane D:\Projects-lanes\lane-2 -Client <user>-lane-2 -Base D:\Projects\UnrealGame -Folders Game/Source/Audio -Task 13 -Agent audio
+powershell -ExecutionPolicy Bypass -File "%USERPROFILE%\.claude\skills\p4-lanes\p4-lane.ps1" make -Lane D:\Projects\UnrealGame-lanes\lane-1 -Client <user>-lane-1 -Base D:\Projects\UnrealGame -Folders Game/Source/Inventory -Task 12 -Agent inv
+powershell -ExecutionPolicy Bypass -File "%USERPROFILE%\.claude\skills\p4-lanes\p4-lane.ps1" make -Lane D:\Projects\UnrealGame-lanes\lane-2 -Client <user>-lane-2 -Base D:\Projects\UnrealGame -Folders Game/Source/Audio -Task 13 -Agent audio
 ```
 
 Each subagent edits, builds and tests in its lane with `p4 -c <user>-lane-1` (or `-2`), then shelves
@@ -60,9 +60,9 @@ and reports the changelist. The coordinator unshelves each into a pending change
 deletes the shelf and releases the lane:
 
 ```
-p4-lane.ps1 list    -Base D:\Projects\UnrealGame     which lanes are busy (before you sync)
-p4-lane.ps1 release -Lane D:\Projects-lanes\lane-1   free again, its build kept
-p4-lane.ps1 prune   -Base D:\Projects\UnrealGame     lanes unused for 14 days removed
+p4-lane.ps1 list    -Base D:\Projects\UnrealGame                which lanes are busy (before you sync)
+p4-lane.ps1 release -Lane D:\Projects\UnrealGame-lanes\lane-1   free again, its build kept
+p4-lane.ps1 prune   -Base D:\Projects\UnrealGame                lanes unused for 14 days removed
 ```
 
 Don't sync your workspace while a lane is busy: a sync lands under every running lane.

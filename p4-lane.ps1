@@ -5,8 +5,8 @@ A lane builds on the user's own workspace, the base (-Base, the project's folder
 D:\Projects\UnrealGame). The user's client and its root are found by running p4 in the base folder
 (its P4CONFIG or P4CLIENT: p4 -ztag info's clientName and clientRoot), and p4's settings there
 (p4 set -q: P4PORT, P4USER, ...) are used for every p4 command here. The lanes live in the lanes'
-folder, that root with -lanes appended (D:\Projects -> D:\Projects-lanes): outside the user's
-client root, so their reconcile or clean never sees a lane's files.
+folder, that root with -lanes appended (D:\Projects\UnrealGame -> D:\Projects\UnrealGame-lanes):
+outside the user's client root, so their reconcile or clean never sees a lane's files.
 A lane is a folder of its own (<root>-lanes\lane-<n>, client <user>-lane-<n>) with a narrow classic
 client: real folders for what the agent changes and for everything a build writes, junctions (no
 admin needed) into the base for everything else, at the base's revisions (@<the user's client>).
@@ -15,11 +15,12 @@ Its plan is in .p4-lane-plan.json in its folder (what makes a folder a lane), it
 client.
 
 Every -Lane, -Root and -Base must be an absolute path with a drive: from Git Bash quote it
-('D:\Projects-lanes\lane-1') or use forward slashes (D:/Projects-lanes/lane-1), since Bash strips
-unquoted backslashes (D:\Projects-lanes\lane-1 arrives as D:Projects-laneslane-1, a drive-relative
+('D:\Projects\UnrealGame-lanes\lane-1') or use forward slashes
+(D:/Projects/UnrealGame-lanes/lane-1), since Bash strips unquoted backslashes
+(D:\Projects\UnrealGame-lanes\lane-1 arrives as D:ProjectsUnrealGame-laneslane-1, a drive-relative
 path: refused, exit 1).
 
-  p4-lane.ps1 make    -Lane D:\Projects-lanes\lane-1 -Client <user>-lane-1 -Base D:\Projects\UnrealGame
+  p4-lane.ps1 make    -Lane D:\Projects\UnrealGame-lanes\lane-1 -Client <user>-lane-1 -Base D:\Projects\UnrealGame
                       [-Folders a/b,c/d] [-Task 379 -Agent <id>]
       plans the lane from the base's tree (its depot path by p4 where), says the user's open files
       (p4 opened), writes the client (p4 client -i), takes away junctions the plan no longer has,
@@ -27,15 +28,17 @@ path: refused, exit 1).
       Again on a lane: re-pointed to new -Folders, its build folders kept. -Task/-Agent: the lane's
       lock taken (.p4-lane.json). Refused when the base names no client, is outside that client's
       root, or when -Lane is the user's client's root or AltRoot, inside it or holds it.
-  p4-lane.ps1 verify  -Lane D:\Projects-lanes\lane-1    no build folder resolves outside the lane
-  p4-lane.ps1 release -Lane D:\Projects-lanes\lane-1    the lock released (its date kept for prune)
-  p4-lane.ps1 list    [-Root D:\Projects-lanes | -Base D:\Projects\UnrealGame]
+  p4-lane.ps1 verify  -Lane D:\Projects\UnrealGame-lanes\lane-1
+      no build folder resolves outside the lane
+  p4-lane.ps1 release -Lane D:\Projects\UnrealGame-lanes\lane-1
+      the lock released (its date kept for prune)
+  p4-lane.ps1 list    [-Root D:\Projects\UnrealGame-lanes | -Base D:\Projects\UnrealGame]
       each lane in -Root (by default the lanes' folder of -Base, else of the folder it runs in):
       client, lock, task, last release
-  p4-lane.ps1 remove  -Lane D:\Projects-lanes\lane-1 -Client <user>-lane-1 [-Base D:\Projects\UnrealGame]
+  p4-lane.ps1 remove  -Lane D:\Projects\UnrealGame-lanes\lane-1 -Client <user>-lane-1 [-Base D:\Projects\UnrealGame]
       p4 revert -k, client -d, junctions removed one by one (never walked), then the folder. p4's
       settings from -Base, else from the base the lane's plan names, else from the folder it runs in.
-  p4-lane.ps1 prune   [-Root D:\Projects-lanes | -Base D:\Projects\UnrealGame] [-Days 14]
+  p4-lane.ps1 prune   [-Root D:\Projects\UnrealGame-lanes | -Base D:\Projects\UnrealGame] [-Days 14]
       remove every free lane unused for -Days
 
 Rules the plan follows (from building an Unreal editor in a lane):
@@ -66,7 +69,7 @@ foreach ($v in 'Lane', 'Root', 'Base') {
     $p = Get-Variable $v -ValueOnly
     if (-not $p) { continue }
     if ($p -notmatch '^[A-Za-z]:[\\/]') {
-        "refusing -$v '$p': not an absolute path with a drive. From Git Bash quote it ('D:\Projects-lanes\lane-1') or use forward slashes (D:/Projects-lanes/lane-1): Bash strips unquoted backslashes."
+        "refusing -$v '$p': not an absolute path with a drive. From Git Bash quote it ('D:\Projects\UnrealGame-lanes\lane-1') or use forward slashes (D:/Projects/UnrealGame-lanes/lane-1): Bash strips unquoted backslashes."
         exit 1
     }
     $p = [IO.Path]::GetFullPath($p); if ($p.Length -gt 3) { $p = $p.TrimEnd('\') }

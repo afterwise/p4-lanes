@@ -10,8 +10,8 @@ client of its own, beside your workspace, that builds on it.
 - **Linked into it.** Most of a lane's folders are junctions into your workspace: it reads your
   files rather than copying them. Only the folders its task changes are real, synced through its own
   client at your revisions, so the agent can open, edit and shelve them.
-- **Its own build folders.** Every Intermediate, Binaries and Saved in a lane is its own, so an
-  agent compiles, cooks and runs the game without touching your builds.
+- **Its own build folders.** Where a build writes (its output, caches and logs) is the lane's own,
+  so an agent builds, runs and tests without touching your builds.
 - **A shelf back, never a submit.** An agent ends by shelving its work; the coordinating agent
   unshelves it into a pending changelist of yours for you to review. You submit; agents never do.
 - **Pooled.** A free lane is reused for the next task, keeping its build (a changed file rebuilds in
@@ -31,8 +31,15 @@ The folder holds:
 - The `p4` command line on the PATH, with your workspace's settings (P4CONFIG or P4CLIENT, P4PORT,
   P4USER) working from its folder.
 - A classic or stream client for your workspace; each lane gets a classic client of its own.
-- The build folders it keeps per lane (Intermediate, Binaries, Saved, obj) are Unreal Engine's; in
-  another kind of project a lane still works, with only those folders kept apart.
+
+## Unreal Engine projects
+
+The script knows Unreal Engine's build folders, and keeps them per lane: every Intermediate,
+Binaries and Saved (the engine's, the projects' and the plugins'), and dotnet's obj. An agent in a
+lane compiles the editor, cooks, stages and runs the game there, its DerivedDataCache and staged
+builds its own; your Content it reads through a junction and never saves. In another kind of
+project a lane still works, with only those folders kept apart: check where your build writes
+first.
 
 ## Installing it as a skill
 

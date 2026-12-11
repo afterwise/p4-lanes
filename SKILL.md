@@ -21,26 +21,23 @@ PowerShell and the p4 command line on the PATH.
 - Every lane builds on the user's own workspace, the base (the project's folder in it:
   `D:\Projects\UnrealGame`), at its revisions (synced to `@<the user's client>`). Each is a folder
   of its own (`<root>-lanes\lane-<n>`: `D:\Projects\UnrealGame-lanes\lane-1`, `lane-2`, ...) with a
-  narrow classic client, `<user>-lane-<n>` (a stream client can't be narrowed when its stream is locked):
-  real folders for the folders the task changes (synced, so p4 edit and shelve work) and for the
-  lane's own build folders (every Intermediate, every Binaries and every Saved, the engine's, the
-  projects' and the plugins'); every other folder is a junction into the base.
-- Code edits, compiling the editor, client or server, generating script bindings, and cooking,
-  staging and running the game all happen in a lane (their output in its own Intermediate, Binaries
-  and Saved).
-- Builds key their files by absolute paths, so lanes are pooled whole, not their Intermediate, and
-  reused: measured on a large Unreal project (an editor build of 5,900 actions, Horde's build
-  pool), a new lane syncs 3,500 files (4 GB) in about 15 s, links 3,100 junctions in about 25 s
-  and builds from scratch in about 6 minutes (134 GB); a reused one builds one changed file in 9 to
-  12 s, nothing changed in 4 s, and re-pointed to another task's folders in 30 s, its build 19 s.
-  Seeding a new lane with another's Intermediate saves nothing (every action runs again).
+  narrow classic client, `<user>-lane-<n>` (a stream client can't be narrowed when its stream is
+  locked): real folders for the folders the task changes (synced, so p4 edit and shelve work) and
+  for the lane's own build folders (where a build writes its output, caches and logs); every other
+  folder is a junction into the base.
+- Editing, building, generating code, and running and testing what was built all happen in a lane,
+  their output in its own build folders.
+- Builds key their files by absolute paths, so lanes are pooled whole and reused, their builds
+  kept: a reused lane rebuilds only what changed; a new one builds from scratch, and seeding it with
+  another lane's build output saves nothing.
 
 ## The cautions
 
 - Agents build on the user's current state, their open files included, and a sync of the user's
   workspace lands under running lanes: never sync the base while a lane is locked. The user syncs,
   never an agent; before they do, tell them which lanes are busy (`p4-lane.ps1 list`).
-- Never save content from an editor run in a lane (its Content is the user's, through a junction).
+- Never save a file the lane reads through a junction (the user's assets and data, not only code):
+  it is the user's.
 - A write through a junction into one of the user's files fails while it is read-only (not open in
   their client): by design, never worked around.
 - Tools walking the tree skip junctions (`dir /AL` lists them).
@@ -63,31 +60,29 @@ p4-lane.ps1 prune   [-Root <lanes' folder> | -Base <base>] [-Days 14]   free lan
   for a lane inside the user's client's root (or holding it).
 - Paths are absolute with a drive: from Git Bash quote them or use forward slashes (the script
   refuses others).
-- make makes the lane's build folders empty (a Binaries folder's versioned Win64 and DotNET synced,
-  the build's output on top; a build writing elsewhere, as generated source or a bundled SDK, synced
-  whole too), junctions for the rest, refuses to sync while any build folder resolves through a
-  junction, and takes junctions away before a sync could write through them. Again on a lane, it
-  re-points it to new folders, its build folders kept (the build is incremental). With -Task and
-  -Agent it takes the lane's lock (any labels you track the task and the subagent by).
+- make makes the lane's build folders (empty, or synced where versioned files live in them; see
+  Unreal Engine projects below for the ones it knows), junctions for the rest, refuses to sync while
+  any build folder resolves through a junction, and takes junctions away before a sync could write
+  through them. Again on a lane, it re-points it to new folders, its build folders kept (the build
+  is incremental). With -Task and -Agent it takes the lane's lock (any labels you track the task and
+  the subagent by).
 
 ## Handing a task on (the coordinator)
 
 - Give the task a free lane (`list` shows no lock; the most recent one used for overlapping
   folders), make it again with the task's folders, and tell the subagent its lane and client.
-- A new lane only when none is free: its first build is from scratch (copying another lane's
-  Intermediate doesn't help: everything is built again; a first build failing on a missing
-  .generated.h of code generated during it: build again).
+- A new lane only when none is free: its first build is from scratch (copying another lane's build
+  output doesn't help: everything is built again).
 - In its brief: work, build and test in the lane; p4 edit before changing a file (p4 add for new
   ones); never sync, submit or touch another client; skip junctions walking the tree; at the end,
   shelve (below) and report the CL.
 
 ## Working in a lane (the subagent)
 
-- Work, build, cook and run in its folder only, with `p4 -c <its client>`; p4 edit (add, delete)
-  before changing a file.
+- Work, build and run in its folder only, with `p4 -c <its client>`; p4 edit (add, delete) before
+  changing a file.
 - Never sync, submit, revert another's files or touch the user's workspace. The lane's other folders
-  are junctions into the user's workspace: read them, never write there, and never save content from
-  an editor run in the lane.
+  are junctions into the user's workspace: read them, never write there.
 - Your hand-off is a shelf: its number in your report.
 
 ## The hand-off: a shelf
@@ -101,6 +96,29 @@ p4-lane.ps1 prune   [-Root <lanes' folder> | -Base <base>] [-Days 14]   free lan
   client> shelve -d -c <CL>`, `revert -c <CL> //<its client>/...`, `change -d <CL>`; then
   `p4-lane.ps1 release`. `prune` removes lanes free for 14 days.
 - It leaves their changelist to them: they submit, no agent does.
+
+## Unreal Engine projects
+
+The script knows Unreal Engine's build folders; in another kind of project a lane still works, with
+only those folders kept apart (anything else a build writes goes through a junction and fails, or
+lands in the user's workspace: check with `verify` and the build's output paths first).
+
+- The lane's own build folders: every Intermediate, Binaries and Saved (the engine's, the projects',
+  the plugins' and the programs'), each dotnet obj beside a .csproj, and a project's or plugin's
+  Binaries and Intermediate (and a project's Saved) even where the base has none yet. Intermediate,
+  Saved and obj start empty; a Binaries folder's versioned Win64 and DotNET are synced, the build's
+  output on top (its ThirdParty, Linux and Mac stay junctions). Synced whole too, since builds write
+  there: Engine/Programs, each plugin's Source holding a *.prebuild.cs, and the bundled .NET SDKs.
+- Compiling the editor, client or server, generating script bindings, and cooking, staging and
+  running the game all happen in a lane; cooking's DerivedDataCache is in its Intermediate, staged
+  builds in its Saved.
+- Never save content from an editor run in a lane: its Content is the user's, through a junction.
+- A first build failing on a missing .generated.h of code generated during it: build again.
+- Measured on a large Unreal project (an editor build of 5,900 actions, Horde's build pool): a new
+  lane syncs 3,500 files (4 GB) in about 15 s, links 3,100 junctions in about 25 s and builds from
+  scratch in about 6 minutes (134 GB); a reused one builds one changed file in 9 to 12 s, nothing
+  changed in 4 s, and re-pointed to another task's folders in 30 s, its build 19 s. Seeding a new
+  lane with another's Intermediate saves nothing (every action runs again).
 
 ## Never
 

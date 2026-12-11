@@ -31,15 +31,25 @@ The folder holds:
 - The `p4` command line on the PATH, with your workspace's settings (P4CONFIG or P4CLIENT, P4PORT,
   P4USER) working from its folder.
 - A classic or stream client for your workspace; each lane gets a classic client of its own.
+- Where your build writes: Unreal Engine's build folders are found by themselves; in another kind
+  of project, name them (`-BuildFolders build,out,bin,obj`, `-SyncWhole` for folders a build writes
+  into that hold versioned files).
 
 ## Unreal Engine projects
 
-The script knows Unreal Engine's build folders, and keeps them per lane: every Intermediate,
-Binaries and Saved (the engine's, the projects' and the plugins'), and dotnet's obj. An agent in a
-lane compiles the editor, cooks, stages and runs the game there, its DerivedDataCache and staged
-builds its own; your Content it reads through a junction and never saves. In another kind of
-project a lane still works, with only those folders kept apart: check where your build writes
-first.
+The script finds an Unreal Engine project by itself (a *.uproject in the base, or the engine's
+Build.version in it or above it) and keeps its build folders per lane: every Intermediate, Binaries
+and Saved (the engine's, the projects' and the plugins'), and dotnet's obj. An agent in a lane
+compiles the editor, cooks, stages and runs the game there, its DerivedDataCache and staged builds
+its own; your Content it reads through a junction and never saves. `-UnrealEngine` overrides what
+it finds (`-UnrealEngine:$false`: the generic rules on an Unreal tree).
+
+## Other projects
+
+Name the folders your build writes: `-BuildFolders build,out,bin,obj` (folder names, at any depth:
+each lane's own, made empty) and `-SyncWhole` (depot-relative folders a build writes into that
+hold versioned files: synced whole). With neither, only the task's folders are real, so check
+where your build writes first. Each lane keeps its rules and lists for the next make.
 
 ## Installing it as a skill
 

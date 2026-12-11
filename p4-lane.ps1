@@ -21,50 +21,72 @@ Every -Lane, -Root and -Base must be an absolute path with a drive: from Git Bas
 path: refused, exit 1).
 
   p4-lane.ps1 make    -Lane D:\Projects\UnrealGame-lanes\lane-1 -Client <user>-lane-1 -Base D:\Projects\UnrealGame
-                      [-Folders a/b,c/d] [-Task 379 -Agent <id>]
+                      [-Folders a/b,c/d] [-BuildFolders build,obj] [-SyncWhole a/gen]
+                      [-UnrealEngine | -UnrealEngine:$false] [-Task 379 -Agent <id>]
       plans the lane from the base's tree (its depot path by p4 where), says the user's open files
-      (p4 opened), writes the client (p4 client -i), takes away junctions the plan no longer has,
-      makes the real folders and junctions, verifies, and only then syncs (to @<the user's client>).
-      Again on a lane: re-pointed to new -Folders, its build folders kept. -Task/-Agent: the lane's
-      lock taken (.p4-lane.json). Refused when the base names no client, is outside that client's
-      root, or when -Lane is the user's client's root or AltRoot, inside it or holds it.
+      (p4 opened) and the rules it plans by, writes the client (p4 client -i), takes away junctions
+      the plan no longer has, makes the real folders and junctions, verifies, and only then syncs
+      (to @<the user's client>). Again on a lane: re-pointed to new -Folders, its build folders
+      kept, its rules and lists the plan's unless given again (a build folder no longer planned is
+      kept, and said). -Task/-Agent: the lane's lock taken (.p4-lane.json). Refused when the base
+      names no client, is outside that client's root, or when -Lane is the user's client's root or
+      AltRoot, inside it or holds it.
   p4-lane.ps1 verify  -Lane D:\Projects\UnrealGame-lanes\lane-1
-      no build folder resolves outside the lane
+      no build folder of the lane's plan resolves outside the lane
   p4-lane.ps1 release -Lane D:\Projects\UnrealGame-lanes\lane-1
       the lock released (its date kept for prune)
   p4-lane.ps1 list    [-Root D:\Projects\UnrealGame-lanes | -Base D:\Projects\UnrealGame]
       each lane in -Root (by default the lanes' folder of -Base, else of the folder it runs in):
-      client, lock, task, last release
+      client, rules, lock, task, last release
   p4-lane.ps1 remove  -Lane D:\Projects\UnrealGame-lanes\lane-1 -Client <user>-lane-1 [-Base D:\Projects\UnrealGame]
       p4 revert -k, client -d, junctions removed one by one (never walked), then the folder. p4's
       settings from -Base, else from the base the lane's plan names, else from the folder it runs in.
   p4-lane.ps1 prune   [-Root D:\Projects\UnrealGame-lanes | -Base D:\Projects\UnrealGame] [-Days 14]
       remove every free lane unused for -Days
 
-Rules the plan follows (from building an Unreal editor in a lane):
-- The lane's own build folders, real, never links: every Intermediate, every Binaries, every Saved
-  (engine, project, plugins, programs) and obj (dotnet's, beside a .csproj) found in the base's tree,
-  and a project's or plugin's (a folder holding a *.uproject or *.uplugin) Binaries and Intermediate,
-  and a project's Saved, even where the base has none yet. Intermediate, Saved and obj are made
-  empty, never synced. A Binaries folder's versioned Win64 and DotNET (where builds write) are
-  synced, the build's output on top; its other children (ThirdParty, Linux, Mac: builds never write
-  there) are junctions.
+Rules the plan follows:
+- Synced whole, real: -Folders (what the task changes) and -SyncWhole (depot-relative folders a
+  build writes into that hold versioned files).
+- The lane's own build folders, real, never links, made empty, never synced: every folder named in
+  -BuildFolders (build,out,bin,obj: names a build writes, matched at any depth). A -SyncWhole
+  folder right inside one is synced.
 - A folder is real when a build folder or a synced folder lies below it; its own files are synced
   ('dir/*' in the view).
-- Synced whole besides: -Folders (what the task changes), Engine/Programs (tools' logs), each
-  plugin's Source (or engine module folder) holding a *.prebuild.cs (code generated into source at
-  build time), and the bundled .NET SDKs' win-x64 folders (dotnet writes into its own metadata).
-- Every other depot folder at each level is a junction into -Base. Local-only folders are left out.
+- Every other depot folder at each level is a junction into -Base (with no build folders, only
+  -Folders and -SyncWhole are real). Local-only folders are left out.
 - Junctions are removed before p4 sync whenever they would become real: a sync through a junction
   would write into the user's workspace. A write through a junction into one of the user's files
   fails while it is read-only (not open in their client): by design.
+- The lane's plan keeps the rules and the lists (profile, why, buildFolders, syncWhole): make again,
+  verify, list and remove go by them; -UnrealEngine, -BuildFolders or -SyncWhole given again
+  re-plan the lane.
+
+With Unreal Engine (from building an Unreal editor in a lane), added to the lists: these rules are
+on by themselves when the base holds a *.uproject or Engine/Build/Build.version is in the base or a
+folder above it. -UnrealEngine turns them on where nothing is found, -UnrealEngine:$false off
+(powershell -File can't pass :$false: use -Command "& '<script>' make ... -UnrealEngine:$false").
+- Build folders besides: every Intermediate, every Binaries, every Saved (engine, project, plugins,
+  programs) and obj (dotnet's, beside a .csproj) found in the base's tree (Content not walked), and
+  a project's or plugin's (a folder holding a *.uproject or *.uplugin) Binaries and Intermediate,
+  and a project's Saved, even where the base has none yet. A Binaries folder's versioned Win64 and
+  DotNET (where builds write) are synced, the build's output on top; its other children
+  (ThirdParty, Linux, Mac: builds never write there) are junctions.
+- Synced whole besides: Engine/Programs (tools' logs), each plugin's Source (or engine module
+  folder) holding a *.prebuild.cs (code generated into source at build time), and the bundled .NET
+  SDKs' win-x64 folders (dotnet writes into its own metadata).
 #>
 param(
     [Parameter(Position = 0, Mandatory)][ValidateSet('make', 'verify', 'release', 'list', 'remove', 'prune')][string]$Command,
     [string]$Lane, [string]$Client, [string]$Base, [string[]]$Folders = @(),
+    [string[]]$BuildFolders = @(), [string[]]$SyncWhole = @(), [switch]$UnrealEngine,
     [string]$Task = '', [string]$Agent = '', [string]$Root, [int]$Days = 14
 )
 $ErrorActionPreference = 'Continue'   # (p4 writes 'no such file' to stderr: not an error here)
+function Split-List($a) {   # (powershell -File passes a,b as one string)
+    , @($a | ForEach-Object { "$_" -split ',' } | ForEach-Object { $_.Trim().Trim('/', '\').Replace('\', '/') } | Where-Object { $_ })
+}
+$Given = $PSBoundParameters
+$Folders = Split-List $Folders; $BuildFolders = Split-List $BuildFolders; $SyncWhole = Split-List $SyncWhole
 foreach ($v in 'Lane', 'Root', 'Base') {
     $p = Get-Variable $v -ValueOnly
     if (-not $p) { continue }
@@ -75,9 +97,8 @@ foreach ($v in 'Lane', 'Root', 'Base') {
     $p = [IO.Path]::GetFullPath($p); if ($p.Length -gt 3) { $p = $p.TrimEnd('\') }
     Set-Variable $v $p
 }
-$Out = @('binaries', 'intermediate', 'saved', 'obj')
-$Skip = @('content', '.git', '.vs', 'node_modules')
-$SyncBin = @('win64', 'dotnet')
+$UeOut = @('binaries', 'intermediate', 'saved', 'obj')   # (with the Unreal rules)
+$UeSyncBin = @('win64', 'dotnet')
 $RP = [IO.FileAttributes]::ReparsePoint
 
 function Test-Junction([string]$p) { [IO.Directory]::Exists($p) -and (([IO.File]::GetAttributes($p) -band $RP) -ne 0) }
@@ -143,22 +164,36 @@ function Assert-Apart($b) {   # -Lane outside the user's client's Root and AltRo
     }
 }
 
-function New-Plan {
+function Find-Unreal([string]$dir) {   # why $dir is an Unreal Engine tree (a *.uproject in it, Engine/Build/Build.version in it or above), else nothing
+    $p = @([IO.Directory]::GetFiles($dir, '*.uproject')) | Select-Object -First 1
+    if ($p) { return $p }
+    for ($d = $dir; $d; $d = [IO.Path]::GetDirectoryName($d)) {
+        $p = [IO.Path]::Combine($d, 'Engine', 'Build', 'Build.version'); if ([IO.File]::Exists($p)) { return $p }
+    }
+}
+function Get-OutNames($plan) {   # the folder names a plan's build folders go by, lower case
+    @($plan.buildFolders | ForEach-Object { $_.ToLower() }) + $(if ($plan.profile -eq 'unreal') { $UeOut } else { @() })
+}
+
+function New-Plan([string]$kind, [string]$why) {   # ($Base, $Folders, $BuildFolders, $SyncWhole; $Depot for p4 dirs)
+    $ue = $kind -eq 'unreal'
+    $Out = Get-OutNames ([pscustomobject]@{ profile = $kind; buildFolders = $BuildFolders })
+    $Skip = @('.git', '.vs', 'node_modules') + $(if ($ue) { @('content') } else { @() })
     $real = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $whole = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $outs = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $null = $real.Add('')
-    foreach ($f in $Folders) {
-        $f = $f.Trim('/').Replace('\', '/')
+    foreach ($f in @($Folders) + @($SyncWhole)) {
         if (-not [IO.Directory]::Exists((Join-Path $Base $f))) { throw "no folder $f in $Base" }
         $null = $whole.Add($f)
     }
-    $null = $whole.Add('Engine/Programs')
+    if ($ue) { $null = $whole.Add('Engine/Programs') }
     function Add-Up([string]$rel) { while ($real.Add($rel)) { $k = $rel.LastIndexOf('/'); $rel = if ($k -lt 0) { '' } else { $rel.Substring(0, $k) } } }
-    $stack = [Collections.Generic.Stack[string]]::new(); $stack.Push('')
+    $stack = [Collections.Generic.Stack[string]]::new(); if ($ue -or $Out.Count) { $stack.Push('') }   # (no build folders: no walk)
     while ($stack.Count) {
         $rel = $stack.Pop(); $abs = if ($rel) { Join-Path $Base $rel } else { $Base }
-        foreach ($f in @([IO.Directory]::GetFiles($abs, '*.prebuild.cs')) + @([IO.Directory]::GetFiles($abs, '*.uplugin')) + @([IO.Directory]::GetFiles($abs, '*.uproject'))) {
+        $files = if ($ue) { @([IO.Directory]::GetFiles($abs, '*.prebuild.cs')) + @([IO.Directory]::GetFiles($abs, '*.uplugin')) + @([IO.Directory]::GetFiles($abs, '*.uproject')) } else { @() }
+        foreach ($f in $files) {
             $fn = [IO.Path]::GetFileName($f)
             if ($fn -like '*.prebuild.cs') {
                 # the plugin's Source (code generated into its modules), else the module folder
@@ -181,8 +216,10 @@ function New-Plan {
             $stack.Push($c)
         }
     }
-    foreach ($sdk in Get-Dirs (Join-Path $Base 'Engine\Binaries\ThirdParty\DotNet')) {
-        if (Test-Path (Join-Path $sdk 'win-x64')) { $null = $whole.Add("Engine/Binaries/ThirdParty/DotNet/$([IO.Path]::GetFileName($sdk))/win-x64") }
+    if ($ue) {
+        foreach ($sdk in Get-Dirs (Join-Path $Base 'Engine\Binaries\ThirdParty\DotNet')) {
+            if (Test-Path (Join-Path $sdk 'win-x64')) { $null = $whole.Add("Engine/Binaries/ThirdParty/DotNet/$([IO.Path]::GetFileName($sdk))/win-x64") }
+        }
     }
     # Whole folders below a junction-to-be: their ancestors real.
     foreach ($w in @($whole)) { $k = $w.LastIndexOf('/'); if ($k -gt 0) { Add-Up $w.Substring(0, $k) } }
@@ -202,17 +239,26 @@ function New-Plan {
             $junctions.Add($cr)
         }
     }
-    $bins = @($outs | Where-Object { $_ -match '(^|/)binaries$' })
+    $bins = if ($ue) { @($outs | Where-Object { $_ -match '(^|/)binaries$' }) } else { @() }
     $bmap = if ($bins.Count) { P4Dirs $bins } else { @{} }
     foreach ($o in $bins) {   # (Intermediate, Saved and obj: made empty, never synced)
         $view.Add("$o/*")
         foreach ($c in $bmap[$o.ToLower()]) {
             $cr = "$o/$c"
-            if ($SyncBin -contains $c.ToLower() -or $whole.Contains($cr)) { $view.Add("$cr/...") }
+            if ($UeSyncBin -contains $c.ToLower() -or $whole.Contains($cr)) { $view.Add("$cr/...") }
             elseif (-not $real.Contains($cr)) { $junctions.Add($cr) }
         }
     }
-    [pscustomobject]@{ base = $Base; real = $realList; outs = $outs; junctions = @($junctions); view = @($view) }
+    # Other build folders made empty, but for a whole folder (-SyncWhole) right inside one: synced.
+    foreach ($w in @($whole | Sort-Object)) {
+        $k = $w.LastIndexOf('/'); if ($k -lt 0) { continue }
+        $o = $w.Substring(0, $k)
+        if ($outSet.Contains($o) -and $bins -notcontains $o -and $view -notcontains "$w/...") { $view.Add("$w/...") }
+    }
+    [pscustomobject]@{
+        base = $Base; profile = $kind; why = $why; buildFolders = @($BuildFolders); syncWhole = @($SyncWhole)
+        real = $realList; outs = $outs; junctions = @($junctions); view = @($view)
+    }
 }
 
 function Test-Lane($plan) {
@@ -226,10 +272,10 @@ function Test-Lane($plan) {
         }
     }
     # every junction outside the synced paths, and none named as a build folder
-    $prefixes = $whole | ForEach-Object { $_.ToLower() + '/' }
+    $prefixes = $whole | ForEach-Object { $_.ToLower() + '/' }; $names = Get-OutNames $plan
     foreach ($j in $plan.junctions) {
         $jl = $j.ToLower()
-        if ($Out -contains $jl.Substring($jl.LastIndexOf('/') + 1)) { $bad.Add("build folder is a junction: $j") }
+        if ($names -contains $jl.Substring($jl.LastIndexOf('/') + 1)) { $bad.Add("build folder is a junction: $j") }
         foreach ($p in $prefixes) { if ($jl.StartsWith($p)) { $bad.Add("junction inside a synced folder: $j"); break } }
     }
     $bad
@@ -264,8 +310,26 @@ switch ($Command) {
         "on your workspace: $Base ($($b.client), $opened files open): agents build on its current state, your open files included; a sync of it lands under running lanes: sync it only while no lane is locked (p4-lane.ps1 list)"
         $lock = Read-Lock
         if ($lock -and $lock.taken -and $Task -and "$($lock.task)" -ne $Task) { throw "lane $Lane is taken by task $($lock.task)" }
+        # The rules: -UnrealEngine[:$false] given, else the lane's plan's, else found in the base; the lists likewise.
+        $pf = Join-Path $Lane '.p4-lane-plan.json'; $old = if (Test-Path $pf) { Get-Content $pf -Raw | ConvertFrom-Json }
+        if ($script:Given.ContainsKey('UnrealEngine')) {
+            $kind = if ($UnrealEngine) { 'unreal' } else { 'generic' }; $why = if ($UnrealEngine) { '-UnrealEngine' } else { '-UnrealEngine:$false' }
+        } elseif ($old -and $old.profile) { $kind = $old.profile; $why = $old.why }
+        else { $why = Find-Unreal $Base; $kind = if ($why) { 'unreal' } else { 'generic' } }
+        if (-not $script:Given.ContainsKey('BuildFolders') -and $old) { $BuildFolders = @($old.buildFolders) }
+        if (-not $script:Given.ContainsKey('SyncWhole') -and $old) { $SyncWhole = @($old.syncWhole) }
+        $rules = "$(if ($kind -eq 'unreal') { 'Unreal Engine rules' } else { 'generic rules' })$(if ($why) { " ($why)" })"
+        if ($BuildFolders.Count) { $rules += ", -BuildFolders $($BuildFolders -join ',')" }
+        if ($SyncWhole.Count) { $rules += ", -SyncWhole $($SyncWhole -join ',')" }
+        $rules + $(if ($old -and $old.profile -and -not $script:Given.ContainsKey('UnrealEngine')) { ": the lane's plan's" })
         $t0 = Get-Date
-        $plan = New-Plan
+        $plan = New-Plan $kind $why
+        if ($old) {   # build folders the new plan no longer has: kept, never emptied (a junction only where the plan links one and no file is left)
+            $synced = @($plan.view | Where-Object { $_.EndsWith('/...') } | ForEach-Object { $_.Substring(0, $_.Length - 3) })
+            foreach ($o in @($old.outs) | Where-Object { $plan.outs -notcontains $_ -and [IO.Directory]::Exists((Join-Path $Lane $_)) }) {
+                $in = "$o/"; if (-not @($synced | Where-Object { $in.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) }).Count) { "no longer a build folder, kept: $(Join-Path $Lane $o)" }
+            }
+        }
         $cl = "//$Client"
         $esc = { param($s) $s.Replace('%', '%25').Replace('@', '%40').Replace('#', '%23') }
         $lines = $plan.view | ForEach-Object { "`t`"$Depot/$(& $esc $_)`" `"$cl/$(& $esc $_)`"" }
@@ -323,7 +387,7 @@ switch ($Command) {
         $plan = Get-Content $pf -Raw | ConvertFrom-Json
         $bad = Test-Lane $plan
         if ($bad) { $bad | Out-Host; exit 2 }
-        "$Lane`: no build folder resolves outside it ($($plan.junctions.Count) junctions)"
+        "$Lane`: no build folder resolves outside it ($($plan.profile) rules, $($plan.outs.Count) build folders, $($plan.junctions.Count) junctions)"
     }
     'release' {
         $lock = Read-Lock; if (-not $lock) { $lock = [pscustomobject]@{ task = ''; agent = ''; folders = @() } }
@@ -335,9 +399,9 @@ switch ($Command) {
         $Root = Find-Root
         $user = if ($env:P4USER) { $env:P4USER } else { '*' }; $clients = @(Get-Clients @('-u', $user, '-E', "$user-lane-*"))
         foreach ($d in Get-ChildItem $Root -Directory -ErrorAction SilentlyContinue | Where-Object { Test-Path (Join-Path $_.FullName '.p4-lane-plan.json') }) {
-            $Lane = $d.FullName; $l = Read-Lock
+            $Lane = $d.FullName; $l = Read-Lock; $pl = Get-Content (Join-Path $Lane '.p4-lane-plan.json') -Raw | ConvertFrom-Json
             $c = $clients | Where-Object { $_.root -and (Test-Under $_.root $Lane) -and (Test-Under $Lane $_.root) } | Select-Object -First 1
-            [pscustomobject]@{ lane = $Lane; client = $c.client; taken = [bool]($l -and $l.taken); task = $l.task; agent = $l.agent; released = $l.released; folders = ($l.folders -join ',') }
+            [pscustomobject]@{ lane = $Lane; client = $c.client; rules = $pl.profile; taken = [bool]($l -and $l.taken); task = $l.task; agent = $l.agent; released = $l.released; folders = ($l.folders -join ',') }
         }
     }
     'remove' {

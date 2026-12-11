@@ -56,30 +56,30 @@ p4-lane.ps1 prune   [-Root <lanes' folder> | -Base <base>] [-Days 14]   free lan
 ```
 
 - The user's client, its root and the lanes' folder are found by running p4 in the base folder (its
-  P4CONFIG or P4CLIENT), its depot path by p4 where. make says the user's open files, and is refused
-  for a lane inside the user's client's root (or holding it).
+  P4CONFIG or P4CLIENT), its depot path by p4 where. The script's `make` command says the user's
+  open files, and is refused for a lane inside the user's client's root (or holding it).
 - Paths are absolute with a drive: from Git Bash quote them or use forward slashes (the script
   refuses others).
-- make makes the lane's build folders (empty, or synced where versioned files live in them),
+- `make` makes the lane's build folders (empty, or synced where versioned files live in them),
   junctions for the rest, refuses to sync while any build folder resolves through a junction, and
   takes junctions away before a sync could write through them. Again on a lane, it re-points it to
   new folders, its build folders kept (the build is incremental). With -Task and -Agent it takes the
   lane's lock (any labels you track the task and the subagent by).
-- The build folders: in an Unreal Engine project make finds them by itself (Unreal Engine projects
+- The build folders: in an Unreal Engine project `make` finds them by itself (Unreal Engine projects
   below); in another kind, name them: `-BuildFolders` the folder names a build writes, matched at
   any depth (made empty, never synced), `-SyncWhole` depot-relative folders a build writes into
   that hold versioned files (synced whole); for a CMake or dotnet project,
   `-BuildFolders build,out,bin,obj`. With neither, only the task's folders are real: anything a
   build writes goes through a junction (and fails, or lands in the user's workspace): check where it
   writes first.
-- make says which rules it planned by and why (`Unreal Engine rules (...\UnrealGame.uproject)`,
-  `generic rules`). The lane's plan keeps them and the lists: make again, verify and remove go by
+- `make` says which rules it planned by and why (`Unreal Engine rules (...\UnrealGame.uproject)`,
+  `generic rules`). The lane's plan keeps them and the lists: `make` again, verify and remove go by
   them; given again, they re-plan the lane (a build folder no longer planned is kept, and said).
 
 ## Handing a task on (the coordinator)
 
 - Give the task a free lane (`list` shows no lock; the most recent one used for overlapping
-  folders), make it again with the task's folders, and tell the subagent its lane and client.
+  folders), `make` it again with the task's folders, and tell the subagent its lane and client.
 - A new lane only when none is free: its first build is from scratch (copying another lane's build
   output doesn't help: everything is built again).
 - In its brief: work, build and test in the lane; p4 edit before changing a file (p4 add for new
@@ -108,7 +108,7 @@ p4-lane.ps1 prune   [-Root <lanes' folder> | -Base <base>] [-Days 14]   free lan
 
 ## Unreal Engine projects
 
-make finds an Unreal Engine tree by itself, a base holding a *.uproject or with
+`p4-lane.ps1 make` finds an Unreal Engine tree by itself, a base holding a *.uproject or with
 Engine/Build/Build.version in it or a folder above it, and plans by Unreal's rules, added to any
 -BuildFolders and -SyncWhole. `-UnrealEngine` is the override: it turns the rules on where nothing
 is found, `-UnrealEngine:$false` off on an Unreal tree (powershell -File can't pass `:$false`: run

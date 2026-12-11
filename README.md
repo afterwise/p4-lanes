@@ -49,7 +49,7 @@ it finds (`-UnrealEngine:$false`: the generic rules on an Unreal tree).
 Name the folders your build writes: `-BuildFolders build,out,bin,obj` (folder names, at any depth:
 each lane's own, made empty) and `-SyncWhole` (depot-relative folders a build writes into that
 hold versioned files: synced whole). With neither, only the task's folders are real, so check
-where your build writes first. Each lane keeps its rules and lists for the next make.
+where your build writes first. Each lane keeps its rules and lists for the next `make`.
 
 ## Installing it as a skill
 

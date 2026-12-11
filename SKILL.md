@@ -1,0 +1,113 @@
+---
+name: p4-lanes
+description: Run parallel agents in a Perforce workspace, each in a p4 lane of its own (a folder and a narrow client beside the user's workspace, linked into it, with its own build folders) handing back a shelf, never a submit. Use when handing work to subagents or background agents in a Perforce project, when working as one in a lane, when unshelving a lane's shelf into the user's changelist, and when making, reusing, releasing or pruning lanes.
+---
+
+# p4 lanes: parallel agents in a Perforce workspace
+
+A Perforce workspace has no worktrees. When a coordinating agent (the one the user talks to) hands
+tasks to subagents working side by side, each subagent gets a p4 lane instead, a folder and a client
+of its own, and its hand-off is a shelf. Never a lane in the user's workspace, and nothing is ever
+submitted.
+
+The script, `p4-lane.ps1`, is in this skill's own folder (beside this file). Run it with Windows
+PowerShell and the p4 command line on the PATH.
+
+## The lanes
+
+- The lanes, several at once and pooled, live in the lanes' folder: the user's client's root with
+  -lanes appended (`D:\Projects` -> `D:\Projects-lanes`), outside that root, so the user's
+  reconcile or clean never sees a lane's files.
+- Every lane builds on the user's own workspace, the base (the project's folder in it:
+  `D:\Projects\UnrealGame`), at its revisions (synced to `@<the user's client>`). Each is a folder
+  of its own (`<root>-lanes\lane-<n>`: `D:\Projects-lanes\lane-1`, `lane-2`, ...) with a narrow
+  classic client, `<user>-lane-<n>` (a stream client can't be narrowed when its stream is locked):
+  real folders for the folders the task changes (synced, so p4 edit and shelve work) and for the
+  lane's own build folders (every Intermediate, every Binaries and every Saved, the engine's, the
+  projects' and the plugins'); every other folder is a junction into the base.
+- Code edits, compiling the editor, client or server, generating script bindings, and cooking,
+  staging and running the game all happen in a lane (their output in its own Intermediate, Binaries
+  and Saved).
+- Builds key their files by absolute paths, so lanes are pooled whole, not their Intermediate, and
+  reused: measured on a large Unreal project (an editor build of 5,900 actions, Horde's build
+  pool), a new lane syncs 3,500 files (4 GB) in about 15 s, links 3,100 junctions in about 25 s
+  and builds from scratch in about 6 minutes (134 GB); a reused one builds one changed file in 9 to
+  12 s, nothing changed in 4 s, and re-pointed to another task's folders in 30 s, its build 19 s.
+  Seeding a new lane with another's Intermediate saves nothing (every action runs again).
+
+## The cautions
+
+- Agents build on the user's current state, their open files included, and a sync of the user's
+  workspace lands under running lanes: never sync the base while a lane is locked. The user syncs,
+  never an agent; before they do, tell them which lanes are busy (`p4-lane.ps1 list`).
+- Never save content from an editor run in a lane (its Content is the user's, through a junction).
+- A write through a junction into one of the user's files fails while it is read-only (not open in
+  their client): by design, never worked around.
+- Tools walking the tree skip junctions (`dir /AL` lists them).
+
+## p4-lane.ps1
+
+In this skill's folder (its head says the rest):
+
+```
+powershell -ExecutionPolicy Bypass -File "<this skill's folder>\p4-lane.ps1" make -Lane D:\Projects-lanes\lane-1 -Client <user>-lane-1 -Base <the project's folder in the user's workspace> -Folders <the task's folders, depot-relative, comma-separated> -Task <the task's id> -Agent <the subagent's id>
+p4-lane.ps1 verify  -Lane <lane>               no build folder resolves outside the lane
+p4-lane.ps1 release -Lane <lane>               the lock released (its date kept for prune)
+p4-lane.ps1 list    [-Root <lanes' folder> | -Base <base>]   each lane: client, lock, task, last release
+p4-lane.ps1 remove  -Lane <lane> -Client <client>
+p4-lane.ps1 prune   [-Root <lanes' folder> | -Base <base>] [-Days 14]   free lanes unused for 14 days
+```
+
+- The user's client, its root and the lanes' folder are found by running p4 in the base folder (its
+  P4CONFIG or P4CLIENT), its depot path by p4 where. make says the user's open files, and is refused
+  for a lane inside the user's client's root (or holding it).
+- Paths are absolute with a drive: from Git Bash quote them or use forward slashes (the script
+  refuses others).
+- make makes the lane's build folders empty (a Binaries folder's versioned Win64 and DotNET synced,
+  the build's output on top; a build writing elsewhere, as generated source or a bundled SDK, synced
+  whole too), junctions for the rest, refuses to sync while any build folder resolves through a
+  junction, and takes junctions away before a sync could write through them. Again on a lane, it
+  re-points it to new folders, its build folders kept (the build is incremental). With -Task and
+  -Agent it takes the lane's lock (any labels you track the task and the subagent by).
+
+## Handing a task on (the coordinator)
+
+- Give the task a free lane (`list` shows no lock; the most recent one used for overlapping
+  folders), make it again with the task's folders, and tell the subagent its lane and client.
+- A new lane only when none is free: its first build is from scratch (copying another lane's
+  Intermediate doesn't help: everything is built again; a first build failing on a missing
+  .generated.h of code generated during it: build again).
+- In its brief: work, build and test in the lane; p4 edit before changing a file (p4 add for new
+  ones); never sync, submit or touch another client; skip junctions walking the tree; at the end,
+  shelve (below) and report the CL.
+
+## Working in a lane (the subagent)
+
+- Work, build, cook and run in its folder only, with `p4 -c <its client>`; p4 edit (add, delete)
+  before changing a file.
+- Never sync, submit, revert another's files or touch the user's workspace. The lane's other folders
+  are junctions into the user's workspace: read them, never write there, and never save content from
+  an editor run in the lane.
+- Your hand-off is a shelf: its number in your report.
+
+## The hand-off: a shelf
+
+- The subagent shelves: `p4 -c <its client> change -o`, its description the task's title, `p4 change
+  -i`, `p4 reopen -c <CL> //<its client>/...`, `p4 shelve -c <CL>`; it reports the CL.
+- The coordinator unshelves it into the user's workspace, in a pending changelist of theirs (`p4
+  change -o`, `-i` first): `p4 unshelve -s <CL> -c <theirs>`, resolves, and shows the user the
+  result.
+- After the merge it takes the shelf away and gives the lane back its depot files: `p4 -c <its
+  client> shelve -d -c <CL>`, `revert -c <CL> //<its client>/...`, `change -d <CL>`; then
+  `p4-lane.ps1 release`. `prune` removes lanes free for 14 days.
+- It leaves their changelist to them: they submit, no agent does.
+
+## Never
+
+By any agent:
+
+- Submitting: never `p4 submit`; the user submits their changelist.
+- Touching another agent's lane: its files, its client, its shelf.
+- Writing in the user's workspace outside the merge: a subagent never writes there (through a lane's
+  junctions either), never syncs it or changes their client; the coordinator changes it only by
+  unshelving a lane's shelf and by its own tasks' edits.

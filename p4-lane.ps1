@@ -1,0 +1,369 @@
+<#
+p4-lane.ps1: a Perforce project's p4 lanes, one per agent working in parallel (SKILL.md beside it:
+what lanes are, the cautions, the agents' rules, the shelf they hand back; README.md: for people).
+A lane builds on the user's own workspace, the base (-Base, the project's folder in it:
+D:\Projects\UnrealGame). The user's client and its root are found by running p4 in the base folder
+(its P4CONFIG or P4CLIENT: p4 -ztag info's clientName and clientRoot), and p4's settings there
+(p4 set -q: P4PORT, P4USER, ...) are used for every p4 command here. The lanes live in the lanes'
+folder, that root with -lanes appended (D:\Projects -> D:\Projects-lanes): outside the user's
+client root, so their reconcile or clean never sees a lane's files.
+A lane is a folder of its own (<root>-lanes\lane-<n>, client <user>-lane-<n>) with a narrow classic
+client: real folders for what the agent changes and for everything a build writes, junctions (no
+admin needed) into the base for everything else, at the base's revisions (@<the user's client>).
+Its plan is in .p4-lane-plan.json in its folder (what makes a folder a lane), its lock in
+.p4-lane.json. Nothing here submits, and nothing writes in the user's workspace or changes their
+client.
+
+Every -Lane, -Root and -Base must be an absolute path with a drive: from Git Bash quote it
+('D:\Projects-lanes\lane-1') or use forward slashes (D:/Projects-lanes/lane-1), since Bash strips
+unquoted backslashes (D:\Projects-lanes\lane-1 arrives as D:Projects-laneslane-1, a drive-relative
+path: refused, exit 1).
+
+  p4-lane.ps1 make    -Lane D:\Projects-lanes\lane-1 -Client <user>-lane-1 -Base D:\Projects\UnrealGame
+                      [-Folders a/b,c/d] [-Task 379 -Agent <id>]
+      plans the lane from the base's tree (its depot path by p4 where), says the user's open files
+      (p4 opened), writes the client (p4 client -i), takes away junctions the plan no longer has,
+      makes the real folders and junctions, verifies, and only then syncs (to @<the user's client>).
+      Again on a lane: re-pointed to new -Folders, its build folders kept. -Task/-Agent: the lane's
+      lock taken (.p4-lane.json). Refused when the base names no client, is outside that client's
+      root, or when -Lane is the user's client's root or AltRoot, inside it or holds it.
+  p4-lane.ps1 verify  -Lane D:\Projects-lanes\lane-1    no build folder resolves outside the lane
+  p4-lane.ps1 release -Lane D:\Projects-lanes\lane-1    the lock released (its date kept for prune)
+  p4-lane.ps1 list    [-Root D:\Projects-lanes | -Base D:\Projects\UnrealGame]
+      each lane in -Root (by default the lanes' folder of -Base, else of the folder it runs in):
+      client, lock, task, last release
+  p4-lane.ps1 remove  -Lane D:\Projects-lanes\lane-1 -Client <user>-lane-1 [-Base D:\Projects\UnrealGame]
+      p4 revert -k, client -d, junctions removed one by one (never walked), then the folder. p4's
+      settings from -Base, else from the base the lane's plan names, else from the folder it runs in.
+  p4-lane.ps1 prune   [-Root D:\Projects-lanes | -Base D:\Projects\UnrealGame] [-Days 14]
+      remove every free lane unused for -Days
+
+Rules the plan follows (from building an Unreal editor in a lane):
+- The lane's own build folders, real, never links: every Intermediate, every Binaries, every Saved
+  (engine, project, plugins, programs) and obj (dotnet's, beside a .csproj) found in the base's tree,
+  and a project's or plugin's (a folder holding a *.uproject or *.uplugin) Binaries and Intermediate,
+  and a project's Saved, even where the base has none yet. Intermediate, Saved and obj are made
+  empty, never synced. A Binaries folder's versioned Win64 and DotNET (where builds write) are
+  synced, the build's output on top; its other children (ThirdParty, Linux, Mac: builds never write
+  there) are junctions.
+- A folder is real when a build folder or a synced folder lies below it; its own files are synced
+  ('dir/*' in the view).
+- Synced whole besides: -Folders (what the task changes), Engine/Programs (tools' logs), each
+  plugin's Source (or engine module folder) holding a *.prebuild.cs (code generated into source at
+  build time), and the bundled .NET SDKs' win-x64 folders (dotnet writes into its own metadata).
+- Every other depot folder at each level is a junction into -Base. Local-only folders are left out.
+- Junctions are removed before p4 sync whenever they would become real: a sync through a junction
+  would write into the user's workspace. A write through a junction into one of the user's files
+  fails while it is read-only (not open in their client): by design.
+#>
+param(
+    [Parameter(Position = 0, Mandatory)][ValidateSet('make', 'verify', 'release', 'list', 'remove', 'prune')][string]$Command,
+    [string]$Lane, [string]$Client, [string]$Base, [string[]]$Folders = @(),
+    [string]$Task = '', [string]$Agent = '', [string]$Root, [int]$Days = 14
+)
+$ErrorActionPreference = 'Continue'   # (p4 writes 'no such file' to stderr: not an error here)
+foreach ($v in 'Lane', 'Root', 'Base') {
+    $p = Get-Variable $v -ValueOnly
+    if (-not $p) { continue }
+    if ($p -notmatch '^[A-Za-z]:[\\/]') {
+        "refusing -$v '$p': not an absolute path with a drive. From Git Bash quote it ('D:\Projects-lanes\lane-1') or use forward slashes (D:/Projects-lanes/lane-1): Bash strips unquoted backslashes."
+        exit 1
+    }
+    $p = [IO.Path]::GetFullPath($p); if ($p.Length -gt 3) { $p = $p.TrimEnd('\') }
+    Set-Variable $v $p
+}
+$Out = @('binaries', 'intermediate', 'saved', 'obj')
+$Skip = @('content', '.git', '.vs', 'node_modules')
+$SyncBin = @('win64', 'dotnet')
+$RP = [IO.FileAttributes]::ReparsePoint
+
+function Test-Junction([string]$p) { [IO.Directory]::Exists($p) -and (([IO.File]::GetAttributes($p) -band $RP) -ne 0) }
+function Get-Dirs([string]$p) {
+    try { [IO.Directory]::GetDirectories($p) | Where-Object { -not (Test-Junction $_) } } catch { @() }
+}
+function P4Dirs([string[]]$rels) {   # depot child folder names of each rel, batched
+    $map = @{}
+    foreach ($r in $rels) { $map[$r.ToLower()] = [Collections.Generic.List[string]]::new() }
+    for ($i = 0; $i -lt $rels.Count; $i += 100) {
+        $chunk = $rels[$i..([Math]::Min($i + 99, $rels.Count - 1))] | ForEach-Object { if ($_) { "$Depot/$_/*" } else { "$Depot/*" } }
+        foreach ($l in (p4 -ztag dirs @chunk 2>$null)) {
+            if ($l -notlike '... dir *') { continue }
+            $rel = $l.Substring(8).Trim().Substring($Depot.Length + 1)
+            $k = $rel.LastIndexOf('/'); $parent = if ($k -lt 0) { '' } else { $rel.Substring(0, $k) }
+            if ($map.ContainsKey($parent.ToLower())) { $map[$parent.ToLower()].Add($rel.Substring($k + 1)) }
+        }
+    }
+    $map
+}
+function Lock-Path { Join-Path $Lane '.p4-lane.json' }
+function Read-Lock { $p = Lock-Path; if (Test-Path $p) { Get-Content $p -Raw | ConvertFrom-Json } }
+function Get-Clients([string[]]$p4args) {   # p4 -ztag clients <args>: each client's name and root
+    $c = $null
+    foreach ($l in (p4 -ztag clients @p4args 2>$null)) {
+        if ($l -like '... client *') { if ($c) { $c }; $c = [pscustomobject]@{ client = $l.Substring(11).Trim(); root = '' } }
+        elseif ($l -like '... Root *' -and $c) { $c.root = $l.Substring(9).Trim() }
+    }
+    if ($c) { $c }
+}
+function Test-Under([string]$a, [string]$b) {   # $a is $b or inside it (paths, case ignored)
+    $a = [IO.Path]::GetFullPath($a).TrimEnd('\') + '\'; $b = [IO.Path]::GetFullPath($b).TrimEnd('\') + '\'
+    $a.StartsWith($b, [StringComparison]::OrdinalIgnoreCase)
+}
+function Use-Base([string]$dir) {   # p4 run in $dir: its settings used from here on; the user's client, its roots and the lanes' folder
+    if (-not [IO.Directory]::Exists($dir)) { Write-Host "refusing: no folder $dir"; exit 2 }
+    $set = @(p4 -d $dir set -q 2>$null); $info = @(p4 -d $dir -ztag info 2>$null)   # (-d: p4 reads PWD, not the process's folder)
+    foreach ($l in $set) { if ($l -match '^(P4PORT|P4USER|P4CHARSET|P4TICKETS|P4TRUST)=(.+)$') { Set-Item "env:$($Matches[1])" $Matches[2] } }
+    $f = @{}; foreach ($l in $info) { if ($l -match '^\.\.\. (\w+) (.*)$') { $f[$Matches[1]] = $Matches[2].Trim() } }
+    $name = $f['clientName']
+    if (-not $name -or $name -eq '*unknown*') { Write-Host "refusing: p4 run in $dir names no client (no P4CONFIG file or P4CLIENT there)"; exit 2 }
+    $roots = @($f['clientRoot']); $alt = $false
+    foreach ($l in (p4 client -o $name 2>$null)) { if ($l -match '^AltRoots:\s*$') { $alt = $true } elseif ($alt -and $l -match '^\s+(\S.*)$') { $roots += $Matches[1].Trim() } else { $alt = $false } }
+    $roots = @($roots | Where-Object { $_ -and $_ -notmatch '^null$' })
+    $r = if ($roots) { [IO.Path]::GetFullPath($roots[0]).TrimEnd('\') } else { '' }
+    if ($r -notmatch '^[A-Za-z]:\\.') { Write-Host "refusing: $name's root '$($roots[0])' is no folder to put <root>-lanes beside: give -Root"; exit 2 }
+    [pscustomobject]@{ client = $name; user = $f['userName']; roots = $roots; home = "$r-lanes" }
+}
+function Find-Root {   # -Root, else the lanes' folder of -Base, else of the folder this runs in; p4's settings from the base
+    if (-not $Root) { return (Use-Base $(if ($Base) { $Base } else { (Get-Location).Path })).home }
+    if (-not $Base) {   # (a lane's plan names its base)
+        $pf = Get-ChildItem $Root -Directory -ErrorAction SilentlyContinue | ForEach-Object { Join-Path $_.FullName '.p4-lane-plan.json' } | Where-Object { Test-Path $_ } | Select-Object -First 1
+        if ($pf) { $Base = (Get-Content $pf -Raw | ConvertFrom-Json).base }
+    }
+    if ($Base -and [IO.Directory]::Exists($Base)) { $null = Use-Base $Base }
+    $Root
+}
+function Assert-Apart($b) {   # -Lane outside the user's client's Root and AltRoots
+    foreach ($r in $b.roots) {
+        if ((Test-Under $Lane $r) -or (Test-Under $r $Lane)) {
+            Write-Host "refusing: $Lane is $($b.client)'s root $r, inside it or holds it: a lane needs a folder outside it ($($b.home)\lane-<n>)"; exit 2
+        }
+    }
+}
+
+function New-Plan {
+    $real = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $whole = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $outs = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $null = $real.Add('')
+    foreach ($f in $Folders) {
+        $f = $f.Trim('/').Replace('\', '/')
+        if (-not [IO.Directory]::Exists((Join-Path $Base $f))) { throw "no folder $f in $Base" }
+        $null = $whole.Add($f)
+    }
+    $null = $whole.Add('Engine/Programs')
+    function Add-Up([string]$rel) { while ($real.Add($rel)) { $k = $rel.LastIndexOf('/'); $rel = if ($k -lt 0) { '' } else { $rel.Substring(0, $k) } } }
+    $stack = [Collections.Generic.Stack[string]]::new(); $stack.Push('')
+    while ($stack.Count) {
+        $rel = $stack.Pop(); $abs = if ($rel) { Join-Path $Base $rel } else { $Base }
+        foreach ($f in @([IO.Directory]::GetFiles($abs, '*.prebuild.cs')) + @([IO.Directory]::GetFiles($abs, '*.uplugin')) + @([IO.Directory]::GetFiles($abs, '*.uproject'))) {
+            $fn = [IO.Path]::GetFileName($f)
+            if ($fn -like '*.prebuild.cs') {
+                # the plugin's Source (code generated into its modules), else the module folder
+                $parts = $rel.Split('/'); $at = [Array]::LastIndexOf(($parts | ForEach-Object { $_.ToLower() }), 'source')
+                $isPlugin = $at -gt 0 -and @([IO.Directory]::GetFiles((Join-Path $Base ($parts[0..($at - 1)] -join '/')), '*.uplugin')).Count
+                $null = $whole.Add($(if ($isPlugin) { $parts[0..$at] -join '/' } else { $rel }))
+            } elseif ($fn -like '*.uplugin' -or $fn -like '*.uproject') {
+                # a project's or plugin's build folders, the base's or not yet built there
+                $p = if ($rel) { "$rel/" } else { '' }
+                $null = $outs.Add("${p}Binaries"); $null = $outs.Add("${p}Intermediate")
+                if ($fn -like '*.uproject') { $null = $outs.Add("${p}Saved") }
+                Add-Up $rel
+            }
+        }
+        foreach ($d in Get-Dirs $abs) {
+            $name = [IO.Path]::GetFileName($d); $c = if ($rel) { "$rel/$name" } else { $name }
+            if ($Out -contains $name.ToLower()) { $null = $outs.Add($c); Add-Up $rel; continue }
+            if ($whole.Contains($c)) { Add-Up $rel; continue }
+            if ($Skip -contains $name.ToLower()) { continue }
+            $stack.Push($c)
+        }
+    }
+    foreach ($sdk in Get-Dirs (Join-Path $Base 'Engine\Binaries\ThirdParty\DotNet')) {
+        if (Test-Path (Join-Path $sdk 'win-x64')) { $null = $whole.Add("Engine/Binaries/ThirdParty/DotNet/$([IO.Path]::GetFileName($sdk))/win-x64") }
+    }
+    # Whole folders below a junction-to-be: their ancestors real.
+    foreach ($w in @($whole)) { $k = $w.LastIndexOf('/'); if ($k -gt 0) { Add-Up $w.Substring(0, $k) } }
+    $view = [Collections.Generic.List[string]]::new(); $junctions = [Collections.Generic.List[string]]::new()
+    $outs = @($outs | Sort-Object)
+    $realList = @($real) | Sort-Object
+    $dmap = P4Dirs $realList
+    $outSet = [Collections.Generic.HashSet[string]]::new([string[]]$outs, [StringComparer]::OrdinalIgnoreCase)
+    foreach ($r in $realList) {
+        if ($outSet.Contains($r)) { continue }   # a build folder holding a whole folder: below
+        $view.Add($(if ($r) { "$r/*" } else { '*' }))
+        foreach ($c in $dmap[$r.ToLower()]) {
+            $cr = if ($r) { "$r/$c" } else { $c }
+            if ($real.Contains($cr)) { continue }
+            if ($whole.Contains($cr)) { $view.Add("$cr/..."); continue }
+            if ($outSet.Contains($cr)) { continue }
+            $junctions.Add($cr)
+        }
+    }
+    $bins = @($outs | Where-Object { $_ -match '(^|/)binaries$' })
+    $bmap = if ($bins.Count) { P4Dirs $bins } else { @{} }
+    foreach ($o in $bins) {   # (Intermediate, Saved and obj: made empty, never synced)
+        $view.Add("$o/*")
+        foreach ($c in $bmap[$o.ToLower()]) {
+            $cr = "$o/$c"
+            if ($SyncBin -contains $c.ToLower() -or $whole.Contains($cr)) { $view.Add("$cr/...") }
+            elseif (-not $real.Contains($cr)) { $junctions.Add($cr) }
+        }
+    }
+    [pscustomobject]@{ base = $Base; real = $realList; outs = $outs; junctions = @($junctions); view = @($view) }
+}
+
+function Test-Lane($plan) {
+    $bad = [Collections.Generic.List[string]]::new()
+    $whole = @($plan.view | Where-Object { $_.EndsWith('/...') } | ForEach-Object { $_.Substring(0, $_.Length - 4) })
+    foreach ($o in @($plan.outs) + $whole) {
+        $cur = $Lane
+        foreach ($part in $o.Split('/')) {
+            $cur = Join-Path $cur $part
+            if (Test-Junction $cur) { $bad.Add("junction on the way to $o`: $cur"); break }
+        }
+    }
+    # every junction outside the synced paths, and none named as a build folder
+    $prefixes = $whole | ForEach-Object { $_.ToLower() + '/' }
+    foreach ($j in $plan.junctions) {
+        $jl = $j.ToLower()
+        if ($Out -contains $jl.Substring($jl.LastIndexOf('/') + 1)) { $bad.Add("build folder is a junction: $j") }
+        foreach ($p in $prefixes) { if ($jl.StartsWith($p)) { $bad.Add("junction inside a synced folder: $j"); break } }
+    }
+    $bad
+}
+
+function Remove-Junctions([string]$under, $keep) {
+    # junctions taken away one by one with rmdir (the link only); folders walked only when real
+    $n = 0; $stack = [Collections.Generic.Stack[string]]::new(); $stack.Push($under)
+    while ($stack.Count) {
+        $d = $stack.Pop()
+        foreach ($c in [IO.Directory]::GetDirectories($d)) {
+            if (Test-Junction $c) {
+                $rel = $c.Substring($Lane.Length + 1).Replace('\', '/')
+                if (-not $keep -or -not $keep.Contains($rel)) { [IO.Directory]::Delete($c, $false); $n++ }
+            } else { $stack.Push($c) }
+        }
+    }
+    $n
+}
+
+switch ($Command) {
+    'make' {
+        foreach ($v in 'Lane', 'Client', 'Base') { if (-not (Get-Variable $v -ValueOnly)) { "make needs -$v"; exit 1 } }
+        $b = Use-Base $Base
+        if (-not @($b.roots | Where-Object { Test-Under $Base $_ }).Count) { "refusing: $Base is outside $($b.client)'s root ($($b.roots -join ', '))"; exit 2 }
+        Assert-Apart $b
+        $w = p4 -ztag -c $b.client where "$Base\..." 2>$null | Where-Object { $_ -like '... depotFile *' } | Select-Object -First 1
+        if (-not $w -or $w -notmatch '/\.\.\.$') { "refusing: $Base is not in $($b.client)'s view"; exit 2 }
+        $Depot = $w.Substring(14).Trim(); $Depot = $Depot.Substring(0, $Depot.Length - 4)
+        $At = "@$($b.client)"
+        $opened = @(p4 -ztag -c $b.client opened 2>$null | Where-Object { $_ -like '... depotFile *' }).Count
+        "on your workspace: $Base ($($b.client), $opened files open): agents build on its current state, your open files included; a sync of it lands under running lanes: sync it only while no lane is locked (p4-lane.ps1 list)"
+        $lock = Read-Lock
+        if ($lock -and $lock.taken -and $Task -and "$($lock.task)" -ne $Task) { throw "lane $Lane is taken by task $($lock.task)" }
+        $t0 = Get-Date
+        $plan = New-Plan
+        $cl = "//$Client"
+        $esc = { param($s) $s.Replace('%', '%25').Replace('@', '%40').Replace('#', '%23') }
+        $lines = $plan.view | ForEach-Object { "`t`"$Depot/$(& $esc $_)`" `"$cl/$(& $esc $_)`"" }
+        $spec = "Client: $Client`nOwner: $($b.user)`nHost: $($env:COMPUTERNAME.ToLower())`nRoot: $Lane`n" +
+                "Options: noallwrite noclobber nocompress unlocked nomodtime normdir`nSubmitOptions: leaveunchanged`nLineEnd: local`n" +
+                "Description:`n`tA lane of agents on $($b.client). Shelve, never submit.`nView:`n$($lines -join "`n")`n"
+        if (-not $b.user) { $spec = $spec.Replace("Owner: `n", '') }
+        $specFile = [IO.Path]::Combine([IO.Path]::GetTempPath(), "p4-lane-$Client.spec")
+        [IO.File]::WriteAllText($specFile, $spec, (New-Object Text.UTF8Encoding $false))   # (no BOM: p4 reads it as a field)
+        cmd /c "p4 client -i < `"$specFile`"" | Out-Host
+        if ($LASTEXITCODE) { throw 'p4 client -i failed' }
+        $null = New-Item -ItemType Directory -Force $Lane
+        $keep = [Collections.Generic.HashSet[string]]::new([string[]]$plan.junctions, [StringComparer]::OrdinalIgnoreCase)
+        $gone = Remove-Junctions $Lane $keep
+        foreach ($r in @($plan.real) + @($plan.outs)) {
+            $cur = $Lane
+            foreach ($part in ($r.Split('/') | Where-Object { $_ })) {
+                $cur = Join-Path $cur $part
+                if (Test-Junction $cur) { throw "refusing: $cur is a junction on the way to $r" }
+                if (-not [IO.Directory]::Exists($cur)) { $null = [IO.Directory]::CreateDirectory($cur) }
+            }
+        }
+        $made = 0; $deferred = [Collections.Generic.List[string]]::new()
+        foreach ($j in $plan.junctions) {
+            $dst = Join-Path $Lane $j; $to = Join-Path $Base $j
+            if (Test-Junction $dst) {
+                if ((Get-Item -LiteralPath $dst).Target -eq $to) { continue }
+                [IO.Directory]::Delete($dst, $false)   # another base: the link only
+            } elseif (Test-Path -LiteralPath $dst) { $deferred.Add($j); continue }   # a task's folder before: after the sync
+            $null = New-Item -ItemType Junction -Path $dst -Target $to; $made++
+        }
+        $plan | ConvertTo-Json -Depth 3 -Compress | Set-Content (Join-Path $Lane '.p4-lane-plan.json') -Encoding utf8
+        $bad = Test-Lane $plan
+        if ($bad) { $bad | Out-Host; throw 'not synced: a build folder resolves outside the lane' }
+        $t1 = Get-Date
+        p4 -c $Client sync -q "$cl/...$At" | Out-Host
+        foreach ($j in $deferred) {
+            # out of the view now, its depot files gone with the sync: a junction if nothing is left
+            $dst = Join-Path $Lane $j
+            if (@(Get-ChildItem -LiteralPath $dst -Recurse -File -Attributes !ReparsePoint).Count) { "left real (files remain): $dst"; continue }
+            cmd /c rmdir /s /q "$dst"
+            $null = New-Item -ItemType Junction -Path $dst -Target (Join-Path $Base $j); $made++
+        }
+        $t2 = Get-Date
+        if ($Task) {
+            [pscustomobject]@{ task = $Task; agent = $Agent; folders = $Folders; taken = (Get-Date).ToString('s'); released = $lock.released } |
+                ConvertTo-Json | Set-Content (Lock-Path) -Encoding utf8
+        }
+        "{0}: {1} real, {2} build folders, {3} junctions ({4} made, {5} taken away), {6} view lines; planned and linked in {7:N1} s, synced to {8} in {9:N1} s" -f
+            $Lane, $plan.real.Count, $plan.outs.Count, $plan.junctions.Count, $made, $gone, $plan.view.Count, ($t1 - $t0).TotalSeconds, $At, ($t2 - $t1).TotalSeconds
+    }
+    'verify' {
+        $pf = Join-Path $Lane '.p4-lane-plan.json'
+        if (-not (Test-Path $pf)) { "$Lane is no lane (no .p4-lane-plan.json)"; exit 2 }
+        $plan = Get-Content $pf -Raw | ConvertFrom-Json
+        $bad = Test-Lane $plan
+        if ($bad) { $bad | Out-Host; exit 2 }
+        "$Lane`: no build folder resolves outside it ($($plan.junctions.Count) junctions)"
+    }
+    'release' {
+        $lock = Read-Lock; if (-not $lock) { $lock = [pscustomobject]@{ task = ''; agent = ''; folders = @() } }
+        $lock | Add-Member -Force taken $null; $lock | Add-Member -Force released (Get-Date).ToString('s')
+        $lock | ConvertTo-Json | Set-Content (Lock-Path) -Encoding utf8
+        "$Lane released"
+    }
+    'list' {
+        $Root = Find-Root
+        $user = if ($env:P4USER) { $env:P4USER } else { '*' }; $clients = @(Get-Clients @('-u', $user, '-E', "$user-lane-*"))
+        foreach ($d in Get-ChildItem $Root -Directory -ErrorAction SilentlyContinue | Where-Object { Test-Path (Join-Path $_.FullName '.p4-lane-plan.json') }) {
+            $Lane = $d.FullName; $l = Read-Lock
+            $c = $clients | Where-Object { $_.root -and (Test-Under $_.root $Lane) -and (Test-Under $Lane $_.root) } | Select-Object -First 1
+            [pscustomobject]@{ lane = $Lane; client = $c.client; taken = [bool]($l -and $l.taken); task = $l.task; agent = $l.agent; released = $l.released; folders = ($l.folders -join ',') }
+        }
+    }
+    'remove' {
+        if (-not $Lane -or -not $Client) { 'remove needs -Lane and -Client'; exit 1 }
+        if (-not $Base) { $pf = Join-Path $Lane '.p4-lane-plan.json'; if (Test-Path $pf) { $Base = (Get-Content $pf -Raw | ConvertFrom-Json).base } }
+        if ($Base -and [IO.Directory]::Exists($Base)) { $null = Use-Base $Base }   # (p4's settings as the base has them)
+        p4 -c $Client revert -k "//$Client/..." 2>$null | Out-Null
+        foreach ($cl in (p4 -ztag changes -s shelved -c $Client 2>$null) | Where-Object { $_ -like '... change *' }) { "shelf $($cl.Substring(11)) kept: delete it once merged (p4 shelve -d -c N, then p4 change -d N)" }
+        p4 client -d $Client | Out-Host
+        # the lane's own processes (MSBuild's idle dotnet nodes linger for minutes) hold its files
+        Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith("$Lane\", 'OrdinalIgnoreCase') } |
+            ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+        Start-Sleep -Milliseconds 500
+        $n = Remove-Junctions $Lane $null
+        if (Remove-Junctions $Lane $null) { throw "junctions came back in $($Lane): left" }
+        cmd /c rmdir /s /q "$Lane"   # (rmdir /s never follows a junction either)
+        if (Test-Path -LiteralPath $Lane) { throw "$Lane not removed: a process still holds a file there" }
+        "$Lane removed ($n junctions taken away first)"
+    }
+    'prune' {
+        $Root = Find-Root
+        foreach ($d in Get-ChildItem $Root -Directory -ErrorAction SilentlyContinue | Where-Object { Test-Path (Join-Path $_.FullName '.p4-lane-plan.json') }) {
+            $Lane = $d.FullName; $l = Read-Lock
+            if ($l -and $l.taken) { continue }
+            $last = if ($l -and $l.released) { [datetime]$l.released } else { $d.LastWriteTime }
+            if (((Get-Date) - $last).TotalDays -lt $Days) { continue }
+            $Client = Get-Clients @('-E', '*-lane-*') | Where-Object { $_.root -and (Test-Under $_.root $Lane) -and (Test-Under $Lane $_.root) } | Select-Object -First 1 -ExpandProperty client
+            if (-not $Client) { "$Lane`: no client has it as its root; left"; continue }
+            & $PSCommandPath remove -Lane $Lane -Client $Client
+        }
+    }
+}

@@ -14,6 +14,7 @@ client of its own, beside your workspace, that builds on it.
   so an agent builds, runs and tests without touching your builds.
 - **A shelf back, never a submit.** An agent ends by shelving its work; the coordinating agent
   unshelves it into a pending changelist of yours for you to review. You submit; agents never do.
+  A lane's shelf says whose it is: its description starts `[p4-lane lane-1 task 12]`.
 - **Pooled.** A free lane is reused for the next task, keeping its build (a changed file rebuilds in
   seconds); a new one is made only when none is free (its first build is from scratch). Lanes
   unused for two weeks are pruned.
@@ -77,7 +78,7 @@ and reports the changelist. The coordinator unshelves each into a pending change
 deletes the shelf and releases the lane:
 
 ```
-p4-lane.ps1 list    -Base D:\Projects\UnrealGame                which lanes are busy (before you sync)
+p4-lane.ps1 list    -Base D:\Projects\UnrealGame                which lanes are busy (before you sync), their shelves
 p4-lane.ps1 release -Lane D:\Projects\UnrealGame-lanes\lane-1   free again, its build kept
 p4-lane.ps1 prune   -Base D:\Projects\UnrealGame                lanes unused for 14 days removed
 ```

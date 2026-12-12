@@ -50,7 +50,8 @@ In this skill's folder (its head says the rest):
 powershell -ExecutionPolicy Bypass -File "<this skill's folder>\p4-lane.ps1" make -Lane D:\Projects\UnrealGame-lanes\lane-1 -Client <user>-lane-1 -Base <the project's folder in the user's workspace> -Folders <the task's folders, depot-relative, comma-separated> -Task <the task's id> -Agent <the subagent's id>
 p4-lane.ps1 verify  -Lane <lane>               no build folder resolves outside the lane
 p4-lane.ps1 release -Lane <lane>               the lock released (its date kept for prune)
-p4-lane.ps1 list    [-Root <lanes' folder> | -Base <base>]   each lane: client, lock, task, last release
+p4-lane.ps1 tag     -Lane <lane>               its shelf's tag (the lock's): [p4-lane lane-1 task 12]
+p4-lane.ps1 list    [-Root <lanes' folder> | -Base <base>]   each lane: client, lock, task, shelves
 p4-lane.ps1 remove  -Lane <lane> -Client <client>
 p4-lane.ps1 prune   [-Root <lanes' folder> | -Base <base>] [-Days 14]   free lanes unused for 14 days
 ```
@@ -92,12 +93,18 @@ p4-lane.ps1 prune   [-Root <lanes' folder> | -Base <base>] [-Days 14]   free lan
   changing a file.
 - Never sync, submit, revert another's files or touch the user's workspace. The lane's other folders
   are junctions into the user's workspace: read them, never write there.
-- Your hand-off is a shelf: its number in your report.
+- Your hand-off is a shelf, its description starting with the lane's tag (`p4-lane.ps1 tag -Lane
+  <lane>`): `[p4-lane lane-<n> task <id>] <the task's title>`; its number in your report.
 
 ## The hand-off: a shelf
 
-- The subagent shelves: `p4 -c <its client> change -o`, its description the task's title, `p4 change
-  -i`, `p4 reopen -c <CL> //<its client>/...`, `p4 shelve -c <CL>`; it reports the CL.
+- The subagent shelves: `p4 -c <its client> change -o`, its description the tag and the task's
+  title, `[p4-lane lane-<n> task <id>] <the task's title>` (lane-<n> the lane folder's name, the
+  task the lock's -Task; `p4-lane.ps1 tag` prints it), `p4 change -i`, `p4 reopen -c <CL> //<its
+  client>/...`, `p4 shelve -c <CL>`; it reports the CL.
+- The tag tells a lane's shelf apart in P4V or Swarm. All of them: `p4 changes -s shelved -l -u
+  <user> | findstr /c:"[p4-lane"`; one lane's: `p4 changes -s shelved -c <its client>` (`list`
+  shows each lane's).
 - The coordinator unshelves it into the user's workspace, in a pending changelist of theirs (`p4
   change -o`, `-i` first): `p4 unshelve -s <CL> -c <theirs>`, resolves, and shows the user the
   result.

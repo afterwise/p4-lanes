@@ -35,9 +35,11 @@ path: refused, exit 1).
       no build folder of the lane's plan resolves outside the lane
   p4-lane.ps1 release -Lane D:\Projects\UnrealGame-lanes\lane-1
       the lock released (its date kept for prune)
+  p4-lane.ps1 tag     -Lane D:\Projects\UnrealGame-lanes\lane-1
+      the tag a shelf's description starts with, from the lock: [p4-lane lane-1 task 379]
   p4-lane.ps1 list    [-Root D:\Projects\UnrealGame-lanes | -Base D:\Projects\UnrealGame]
       each lane in -Root (by default the lanes' folder of -Base, else of the folder it runs in):
-      client, rules, lock, task, last release
+      client, rules, lock, task, last release, open shelves (p4 changes -s shelved -c <client>)
   p4-lane.ps1 remove  -Lane D:\Projects\UnrealGame-lanes\lane-1 -Client <user>-lane-1 [-Base D:\Projects\UnrealGame]
       p4 revert -k, client -d, junctions removed one by one (never walked), then the folder. p4's
       settings from -Base, else from the base the lane's plan names, else from the folder it runs in.
@@ -76,7 +78,7 @@ folder above it. -UnrealEngine turns them on where nothing is found, -UnrealEngi
   SDKs' win-x64 folders (dotnet writes into its own metadata).
 #>
 param(
-    [Parameter(Position = 0, Mandatory)][ValidateSet('make', 'verify', 'release', 'list', 'remove', 'prune')][string]$Command,
+    [Parameter(Position = 0, Mandatory)][ValidateSet('make', 'verify', 'release', 'tag', 'list', 'remove', 'prune')][string]$Command,
     [string]$Lane, [string]$Client, [string]$Base, [string[]]$Folders = @(),
     [string[]]$BuildFolders = @(), [string[]]$SyncWhole = @(), [switch]$UnrealEngine,
     [string]$Task = '', [string]$Agent = '', [string]$Root, [int]$Days = 14
@@ -395,13 +397,19 @@ switch ($Command) {
         $lock | ConvertTo-Json | Set-Content (Lock-Path) -Encoding utf8
         "$Lane released"
     }
+    'tag' {
+        if (-not $Lane) { 'tag needs -Lane'; exit 1 }
+        $l = Read-Lock; if (-not $l -or -not $l.task) { "$Lane has no task in its lock (make it with -Task)"; exit 2 }
+        "[p4-lane $(Split-Path $Lane -Leaf) task $($l.task)]"
+    }
     'list' {
         $Root = Find-Root
         $user = if ($env:P4USER) { $env:P4USER } else { '*' }; $clients = @(Get-Clients @('-u', $user, '-E', "$user-lane-*"))
         foreach ($d in Get-ChildItem $Root -Directory -ErrorAction SilentlyContinue | Where-Object { Test-Path (Join-Path $_.FullName '.p4-lane-plan.json') }) {
             $Lane = $d.FullName; $l = Read-Lock; $pl = Get-Content (Join-Path $Lane '.p4-lane-plan.json') -Raw | ConvertFrom-Json
             $c = $clients | Where-Object { $_.root -and (Test-Under $_.root $Lane) -and (Test-Under $Lane $_.root) } | Select-Object -First 1
-            [pscustomobject]@{ lane = $Lane; client = $c.client; rules = $pl.profile; taken = [bool]($l -and $l.taken); task = $l.task; agent = $l.agent; released = $l.released; folders = ($l.folders -join ',') }
+            $sh = if ($c) { @(p4 -ztag changes -s shelved -c $c.client 2>$null | Where-Object { $_ -like '... change *' } | ForEach-Object { $_.Substring(11).Trim() }) -join ',' }
+            [pscustomobject]@{ lane = $Lane; client = $c.client; rules = $pl.profile; taken = [bool]($l -and $l.taken); task = $l.task; agent = $l.agent; released = $l.released; folders = ($l.folders -join ','); shelves = $sh }
         }
     }
     'remove' {

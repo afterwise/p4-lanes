@@ -19,6 +19,19 @@ client of its own, beside your workspace, that builds on it.
   seconds); a new one is made only when none is free (its first build is from scratch). Lanes
   unused for two weeks are pruned.
 
+A lane for a task in `Game/Source/Inventory`:
+
+```
+D:\Projects\UnrealGame-lanes\lane-1\
+└── Game\
+    ├── Binaries\         the lane's own build folder
+    ├── Intermediate\     the lane's own build folder
+    ├── Content\          junction to your workspace
+    └── Source\
+        ├── Inventory\    the task's folder: synced, edited, shelved
+        └── ...\          every other folder: a junction to your workspace
+```
+
 The folder holds:
 
 - `SKILL.md`: the skill, what an agent reads (the lanes, the cautions, the commands, the rules for

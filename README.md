@@ -96,4 +96,6 @@ p4-lane.ps1 release -Lane D:\Projects\UnrealGame-lanes\lane-1   free again, its 
 p4-lane.ps1 prune   -Base D:\Projects\UnrealGame                lanes unused for 14 days removed
 ```
 
-Don't sync your workspace while a lane is busy: a sync lands under every running lane.
+Don't sync your workspace while a lane is busy: a sync lands under every running lane. Don't link
+a lane's folders by hand either: a lane's sync deletes the files that left its view, and through a
+junction those are yours (`make` links a folder only once the lane's have list holds nothing there).

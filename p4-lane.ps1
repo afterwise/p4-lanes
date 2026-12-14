@@ -26,20 +26,23 @@ path: refused, exit 1).
       plans the lane from the base's tree (its depot path by p4 where), says the user's open files
       (p4 opened) and the rules it plans by, writes the client (p4 client -i), takes away junctions
       the plan no longer has, makes the real folders and junctions, verifies, and only then syncs
-      (to @<the user's client>). Again on a lane: re-pointed to new -Folders, its build folders
+      (to @<the user's client>), a junction over files the lane's have list holds linked after it.
+      Again on a lane: re-pointed to new -Folders, its build folders
       kept, its rules and lists the plan's unless given again (a build folder no longer planned is
       kept, and said). -Task/-Agent: the lane's lock taken (.p4-lane.json). Refused when the base
       names no client, is outside that client's root, or when -Lane is the user's client's root or
       AltRoot, inside it or holds it.
   p4-lane.ps1 verify  -Lane D:\Projects\UnrealGame-lanes\lane-1
-      no build folder of the lane's plan resolves outside the lane
+      no build folder of the lane's plan resolves outside the lane, and no junction covers files the
+      lane's have list holds (p4 sync -n: a sync would delete the base's copies through it)
   p4-lane.ps1 release -Lane D:\Projects\UnrealGame-lanes\lane-1
       the lock released (its date kept for prune)
   p4-lane.ps1 tag     -Lane D:\Projects\UnrealGame-lanes\lane-1
       the tag a shelf's description starts with, from the lock: [p4-lane lane-1 task 379]
   p4-lane.ps1 list    [-Root D:\Projects\UnrealGame-lanes | -Base D:\Projects\UnrealGame]
       each lane in -Root (by default the lanes' folder of -Base, else of the folder it runs in):
-      client, rules, lock, task, last release, open shelves (p4 changes -s shelved -c <client>)
+      client, rules, lock, task, last release, open shelves (p4 changes -s shelved -c <client>),
+      junctions over files its have list holds (heldUnderJunctions: make again)
   p4-lane.ps1 remove  -Lane D:\Projects\UnrealGame-lanes\lane-1 -Client <user>-lane-1 [-Base D:\Projects\UnrealGame]
       p4 revert -k, client -d, junctions removed one by one (never walked), then the folder. p4's
       settings from -Base, else from the base the lane's plan names, else from the folder it runs in.
@@ -59,6 +62,12 @@ Rules the plan follows:
 - Junctions are removed before p4 sync whenever they would become real: a sync through a junction
   would write into the user's workspace. A write through a junction into one of the user's files
   fails while it is read-only (not open in their client): by design.
+- No junction covers a path the lane's have list holds while it syncs: a sync deletes the files
+  that left the view, and through a junction they are the user's. make previews the sync (p4 sync
+  -n); such a junction is unlinked (or not made, the folder real or missing) until after the sync,
+  and linked then only if the have list holds nothing there. Files the sync couldn't remove
+  (writable copies, noclobber) keep the folder unlinked, and said: move them out of the lane, then
+  make again.
 - The lane's plan keeps the rules and the lists (profile, why, buildFolders, syncWhole): make again,
   verify, list and remove go by them; -UnrealEngine, -BuildFolders or -SyncWhole given again
   re-plan the lane.
@@ -297,6 +306,31 @@ function Remove-Junctions([string]$under, $keep) {
     }
     $n
 }
+function Get-Pending([string]$c, [string]$spec) {   # the local paths a sync of the lane would touch (p4 sync -n): out of the view, the files its have list still holds
+    foreach ($l in (p4 -ztag -c $c sync -n $spec 2>$null)) {
+        if ($l -notlike '... clientFile *') { continue }
+        $p = $l.Substring(15).Trim()
+        if ($p.StartsWith("//$c/", [StringComparison]::OrdinalIgnoreCase)) { $p = Join-Path $Lane $p.Substring($c.Length + 3).Replace('/', '\') }
+        $p
+    }
+}
+function Get-Held($paths, $junctions) {   # junction (of $junctions) -> the pending paths below it
+    $set = [Collections.Generic.HashSet[string]]::new([string[]]@($junctions), [StringComparer]::OrdinalIgnoreCase); $held = @{}
+    foreach ($p in $paths) {
+        if (-not $p.StartsWith("$Lane\", [StringComparison]::OrdinalIgnoreCase)) { continue }
+        $rel = $p.Substring($Lane.Length + 1).Replace('\', '/')
+        for ($k = $rel.LastIndexOf('/'); $k -gt 0; $k = $rel.LastIndexOf('/', $k - 1)) {
+            $a = $rel.Substring(0, $k)
+            if ($set.Contains($a)) { if (-not $held.ContainsKey($a)) { $held[$a] = [Collections.Generic.List[string]]::new() }; $held[$a].Add($p); break }
+        }
+    }
+    $held
+}
+function Get-LaneHeld($plan) {   # for verify and list: the lane's linked junctions over files its have list holds (a sync would delete them in the base); $null: no client found (p4's settings the base's)
+    $c =Get-Clients @('-E', '*-lane-*') | Where-Object { $_.root -and (Test-Under $_.root $Lane) -and (Test-Under $Lane $_.root) } | Select-Object -First 1 -ExpandProperty client
+    if (-not $c) { return $null }
+    Get-Held @(Get-Pending $c "//$c/...") @($plan.junctions | Where-Object { Test-Junction (Join-Path $Lane $_) })
+}
 
 switch ($Command) {
     'make' {
@@ -354,9 +388,16 @@ switch ($Command) {
                 if (-not [IO.Directory]::Exists($cur)) { $null = [IO.Directory]::CreateDirectory($cur) }
             }
         }
+        # What the sync will touch: a path its have list holds out of the view is deleted by it, and
+        # through a junction that would delete the base's own copy. No junction is there during the sync.
+        $held = Get-Held @(Get-Pending $Client "$cl/...$At") $plan.junctions
         $made = 0; $deferred = [Collections.Generic.List[string]]::new()
         foreach ($j in $plan.junctions) {
             $dst = Join-Path $Lane $j; $to = Join-Path $Base $j
+            if ($held.ContainsKey($j)) {   # (a task's folder before, real or moved aside: its files leave the lane's have list first)
+                if (Test-Junction $dst) { [IO.Directory]::Delete($dst, $false); "unlinked for the sync: $dst (the lane's have list holds $($held[$j].Count) files there)" }
+                $deferred.Add($j); continue
+            }
             if (Test-Junction $dst) {
                 if ((Get-Item -LiteralPath $dst).Target -eq $to) { continue }
                 [IO.Directory]::Delete($dst, $false)   # another base: the link only
@@ -368,11 +409,19 @@ switch ($Command) {
         if ($bad) { $bad | Out-Host; throw 'not synced: a build folder resolves outside the lane' }
         $t1 = Get-Date
         p4 -c $Client sync -q "$cl/...$At" | Out-Host
+        $still = if ($deferred.Count) { Get-Held @(Get-Pending $Client "$cl/...$At") $deferred } else { @{} }
         foreach ($j in $deferred) {
-            # out of the view now, its depot files gone with the sync: a junction if nothing is left
-            $dst = Join-Path $Lane $j
-            if (@(Get-ChildItem -LiteralPath $dst -Recurse -File -Attributes !ReparsePoint).Count) { "left real (files remain): $dst"; continue }
-            cmd /c rmdir /s /q "$dst"
+            # out of the view now, its depot files gone with the sync: a junction if nothing is left, and never over a file the have list still holds
+            $dst = Join-Path $Lane $j; $real = Test-Path -LiteralPath $dst
+            if ($still.ContainsKey($j)) {
+                "not linked, $(if ($real) { 'left real' } else { 'left missing' }): $dst. The lane's have list still holds $($still[$j].Count) files there, out of its view, that the sync couldn't remove (writable? e.g. $($still[$j][0])): a junction there would let the next sync delete the base's copies. Move them out of the lane (keeping what you need), then make again"
+                continue
+            }
+            if ($real) {
+                $left = @(Get-ChildItem -LiteralPath $dst -Recurse -File -Attributes !ReparsePoint)
+                if ($left.Count) { "left real (files remain, $($left.Count) not p4's: none in the lane's have list, untracked or built, e.g. $($left[0].FullName)): $dst"; continue }
+                cmd /c rmdir /s /q "$dst"
+            }
             $null = New-Item -ItemType Junction -Path $dst -Target (Join-Path $Base $j); $made++
         }
         $t2 = Get-Date
@@ -387,9 +436,12 @@ switch ($Command) {
         $pf = Join-Path $Lane '.p4-lane-plan.json'
         if (-not (Test-Path $pf)) { "$Lane is no lane (no .p4-lane-plan.json)"; exit 2 }
         $plan = Get-Content $pf -Raw | ConvertFrom-Json
-        $bad = Test-Lane $plan
+        $bad = @(Test-Lane $plan)
+        if ($plan.base -and [IO.Directory]::Exists($plan.base)) { $null = Use-Base $plan.base }   # (p4's settings as the base has them)
+        $held = Get-LaneHeld $plan
+        if ($held) { foreach ($j in $held.Keys) { $bad += "junction over files the lane's have list holds (a sync would delete the base's copies): $(Join-Path $Lane $j) ($($held[$j].Count) files, e.g. $($held[$j][0])): run make again" } }
         if ($bad) { $bad | Out-Host; exit 2 }
-        "$Lane`: no build folder resolves outside it ($($plan.profile) rules, $($plan.outs.Count) build folders, $($plan.junctions.Count) junctions)"
+        "$Lane`: no build folder resolves outside it ($($plan.profile) rules, $($plan.outs.Count) build folders, $($plan.junctions.Count) junctions), $(if ($null -eq $held) { "its have list not checked (no client has it as its root)" } else { 'no junction over files its have list holds' })"
     }
     'release' {
         $lock = Read-Lock; if (-not $lock) { $lock = [pscustomobject]@{ task = ''; agent = ''; folders = @() } }
@@ -409,7 +461,8 @@ switch ($Command) {
             $Lane = $d.FullName; $l = Read-Lock; $pl = Get-Content (Join-Path $Lane '.p4-lane-plan.json') -Raw | ConvertFrom-Json
             $c = $clients | Where-Object { $_.root -and (Test-Under $_.root $Lane) -and (Test-Under $Lane $_.root) } | Select-Object -First 1
             $sh = if ($c) { @(p4 -ztag changes -s shelved -c $c.client 2>$null | Where-Object { $_ -like '... change *' } | ForEach-Object { $_.Substring(11).Trim() }) -join ',' }
-            [pscustomobject]@{ lane = $Lane; client = $c.client; rules = $pl.profile; taken = [bool]($l -and $l.taken); task = $l.task; agent = $l.agent; released = $l.released; folders = ($l.folders -join ','); shelves = $sh }
+            $hj = if ($c) { @((Get-Held @(Get-Pending $c.client "//$($c.client)/...") @($pl.junctions | Where-Object { Test-Junction (Join-Path $Lane $_) })).Keys) -join ',' }   # (make again fixes them)
+            [pscustomobject]@{ lane = $Lane; client = $c.client; rules = $pl.profile; taken = [bool]($l -and $l.taken); task = $l.task; agent = $l.agent; released = $l.released; folders = ($l.folders -join ','); shelves = $sh; heldUnderJunctions = $hj }
         }
     }
     'remove' {

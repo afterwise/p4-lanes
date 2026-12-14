@@ -41,6 +41,11 @@ PowerShell and the p4 command line on the PATH.
 - A write through a junction into one of the user's files fails while it is read-only (not open in
   their client): by design, never worked around.
 - Tools walking the tree skip junctions (`dir /AL` lists them).
+- A lane's sync deletes the files that left its view, so no junction may cover a path its have list
+  still holds: through it they are the user's. `make` links such a folder only after its sync, once
+  the have list holds nothing there; files the sync couldn't remove (writable copies) keep it
+  unlinked, and said: move them out of the lane, then `make` again. Never link a lane's folder by
+  hand; `p4-lane.ps1 verify` (or list) reports a junction over held files.
 
 ## p4-lane.ps1
 
@@ -48,7 +53,7 @@ In this skill's folder (its head says the rest):
 
 ```
 powershell -ExecutionPolicy Bypass -File "<this skill's folder>\p4-lane.ps1" make -Lane D:\Projects\UnrealGame-lanes\lane-1 -Client <user>-lane-1 -Base <the project's folder in the user's workspace> -Folders <the task's folders, depot-relative, comma-separated> -Task <the task's id> -Agent <the subagent's id>
-p4-lane.ps1 verify  -Lane <lane>               no build folder resolves outside the lane
+p4-lane.ps1 verify  -Lane <lane>               no build folder resolves outside the lane, no junction over held files
 p4-lane.ps1 release -Lane <lane>               the lock released (its date kept for prune)
 p4-lane.ps1 tag     -Lane <lane>               its shelf's tag (the lock's): [p4-lane lane-1 task 12]
 p4-lane.ps1 list    [-Root <lanes' folder> | -Base <base>]   each lane: client, lock, task, shelves

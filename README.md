@@ -16,8 +16,10 @@ client of its own, beside your workspace, that builds on it.
   unshelves it into a pending changelist of yours for you to review. You submit; agents never do.
   A lane's shelf says whose it is: its description starts `[p4-lane lane-1 task 12]`.
 - **Pooled.** A free lane is reused for the next task, keeping its build (a changed file rebuilds in
-  seconds); a new one is made only when none is free (its first build is from scratch). Lanes
-  unused for two weeks are pruned.
+  seconds); a new one is made only when none is free (its first build is from scratch): the script
+  refuses a new lane while one is free, and while the drive has less free space than a build takes
+  (a lane's build is its own, an Unreal editor's over 100 GB). A lane is free again as soon as its
+  shelf is handed back. Lanes unused for two weeks are pruned.
 
 A lane for a task in `Game/Source/Inventory`:
 
@@ -79,7 +81,9 @@ The script is found beside `SKILL.md`, so keep the two together.
 
 ## An example
 
-You ask your agent for two changes in `D:\Projects\UnrealGame`. It makes or reuses a lane for each:
+You ask your agent for two changes in `D:\Projects\UnrealGame`. It lists the lanes, reuses a free
+one for each (making it again with the task's folders), and makes a new one only when none is
+free; the subagents never make lanes themselves:
 
 ```
 powershell -ExecutionPolicy Bypass -File "%USERPROFILE%\.claude\skills\p4-lanes\p4-lane.ps1" make -Lane D:\Projects\UnrealGame-lanes\lane-1 -Client <user>-lane-1 -Base D:\Projects\UnrealGame -Folders Game/Source/Inventory -Task 12 -Agent inv
@@ -87,14 +91,32 @@ powershell -ExecutionPolicy Bypass -File "%USERPROFILE%\.claude\skills\p4-lanes\
 ```
 
 Each subagent edits, builds and tests in its lane with `p4 -c <user>-lane-1` (or `-2`), then shelves
-and reports the changelist. The coordinator unshelves each into a pending changelist of yours,
-deletes the shelf and releases the lane:
+and reports the changelist. The coordinator releases the lane at once (the shelf keeps the work),
+then unshelves it into a pending changelist of yours and deletes the shelf:
 
 ```
-p4-lane.ps1 list    -Base D:\Projects\UnrealGame                which lanes are busy (before you sync), their shelves
+p4-lane.ps1 list    -Base D:\Projects\UnrealGame -Total         each lane free or locked (before you sync), free first; last use, size, shelves
 p4-lane.ps1 release -Lane D:\Projects\UnrealGame-lanes\lane-1   free again, its build kept
 p4-lane.ps1 prune   -Base D:\Projects\UnrealGame                lanes unused for 14 days removed
+p4-lane.ps1 prune   -Base D:\Projects\UnrealGame -MinFreeGB 300 then free lanes, least recently used first, until 300 GB are free
 ```
+
+`list` shows a lane like this:
+
+```
+lane               : D:\Projects\UnrealGame-lanes\lane-1
+state              : free
+lastUsed           : 2026-12-11 13:41 released (task 12)
+sizeGB             : 134.2
+client             : <user>-lane-1
+rules              : unreal
+folders            : Game/Source/Inventory
+shelves            :
+heldUnderJunctions :
+```
+
+A new lane is refused while one is free (`-New` makes one all the same) and while the drive has
+less free space than a build takes (`-MinFreeGB`, 150 for an Unreal project, 10 otherwise).
 
 Don't sync your workspace while a lane is busy: a sync lands under every running lane. Don't link
 a lane's folders by hand either: a lane's sync deletes the files that left its view, and through a

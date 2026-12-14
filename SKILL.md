@@ -30,6 +30,9 @@ PowerShell and the p4 command line on the PATH.
 - Builds key their files by absolute paths, so lanes are pooled whole and reused, their builds
   kept: a reused lane rebuilds only what changed; a new one builds from scratch, and seeding it with
   another lane's build output saves nothing.
+- Each lane's build is its own, and large (an Unreal editor's, over 100 GB): a few lanes fill a
+  drive, and a full drive fails every build on it, the user's too. So a free lane is always reused,
+  a new one made only when none is free, and a lane released as soon as its shelf is handed back.
 
 ## The cautions
 
@@ -56,9 +59,9 @@ powershell -ExecutionPolicy Bypass -File "<this skill's folder>\p4-lane.ps1" mak
 p4-lane.ps1 verify  -Lane <lane>               no build folder resolves outside the lane, no junction over held files
 p4-lane.ps1 release -Lane <lane>               the lock released (its date kept for prune)
 p4-lane.ps1 tag     -Lane <lane>               its shelf's tag (the lock's): [p4-lane lane-1 task 12]
-p4-lane.ps1 list    [-Root <lanes' folder> | -Base <base>]   each lane: client, lock, task, shelves
+p4-lane.ps1 list    [-Root <lanes' folder> | -Base <base>] [-Total]   each lane: free or locked by <task> <agent>, last use, size, client, shelves
 p4-lane.ps1 remove  -Lane <lane> -Client <client>
-p4-lane.ps1 prune   [-Root <lanes' folder> | -Base <base>] [-Days 14]   free lanes unused for 14 days
+p4-lane.ps1 prune   [-Root <lanes' folder> | -Base <base>] [-Days 14] [-MinFreeGB <n>]   free lanes unused for 14 days; then, below n GB free, the least recently used
 ```
 
 - The user's client, its root and the lanes' folder are found by running p4 in the base folder (its
@@ -71,6 +74,13 @@ p4-lane.ps1 prune   [-Root <lanes' folder> | -Base <base>] [-Days 14]   free lan
   takes junctions away before a sync could write through them. Again on a lane, it re-points it to
   new folders, its build folders kept (the build is incremental). With -Task and -Agent it takes the
   lane's lock (any labels you track the task and the subagent by).
+- `make` on a path with no lane yet refuses while a lane beside it is free (it names them: make one
+  of those again instead), unless `-New`, and while the drive has less free space than a build
+  takes, `-MinFreeGB` (150 with the Unreal rules, 10 otherwise), naming the lanes' sizes and the free
+  ones to remove. Again on a free lane, it refuses while its client still has files open (a task's
+  left behind: revert them, its shelf keeps them).
+- `list` puts free lanes first, most recently used first; `-Total` adds the lanes' sum and the
+  drive's free space.
 - The build folders: in an Unreal Engine project `make` finds them by itself (Unreal Engine projects
   below); in another kind, name them: `-BuildFolders` the folder names a build writes, matched at
   any depth (made empty, never synced), `-SyncWhole` depot-relative folders a build writes into
@@ -84,13 +94,21 @@ p4-lane.ps1 prune   [-Root <lanes' folder> | -Base <base>] [-Days 14]   free lan
 
 ## Handing a task on (the coordinator)
 
-- Give the task a free lane (`list` shows no lock; the most recent one used for overlapping
-  folders), `make` it again with the task's folders, and tell the subagent its lane and client.
-- A new lane only when none is free: its first build is from scratch (copying another lane's build
-  output doesn't help: everything is built again).
-- In its brief: work, build and test in the lane; p4 edit before changing a file (p4 add for new
-  ones); never sync, submit or touch another client; skip junctions walking the tree; at the end,
-  shelve (below) and report the CL.
+- Only the coordinator picks and makes lanes, before handing the task on; a subagent never runs
+  `make`, `release`, `remove` or `prune`.
+- Run `p4-lane.ps1 list` and take a free lane (`state : free`; the most recent one used for
+  overlapping folders, else the first listed), `make` it again with the task's folders, -Task and
+  -Agent, and tell the subagent its lane and client.
+- A new lane only when none is free (`make` refuses one while a lane is free; `-New` only when a
+  free lane can't be used): its first build is from scratch (copying another lane's build output
+  doesn't help: everything is built again), and it takes a build's room on the drive. When `make`
+  refuses for the drive's free space, remove free lanes (`prune -MinFreeGB`), or wait for a lane to
+  be released; never lower -MinFreeGB to squeeze one in.
+- In its brief: the lane's folder and client, made already (never "make lane-N": the subagent
+  never makes a lane); work, build and test in the lane; p4 edit before changing a file (p4 add for
+  new ones); never sync, submit or touch another client; skip junctions walking the tree; at the
+  end, shelve (below) and report the CL.
+- Release the lane as soon as its shelf is handed back (below), not after the merge.
 
 ## Working in a lane (the subagent)
 
@@ -98,6 +116,8 @@ p4-lane.ps1 prune   [-Root <lanes' folder> | -Base <base>] [-Days 14]   free lan
   changing a file.
 - Never sync, submit, revert another's files or touch the user's workspace. The lane's other folders
   are junctions into the user's workspace: read them, never write there.
+- Never make, release or remove a lane, yours or another: the coordinator gave you yours. No lane
+  given: ask for one.
 - Your hand-off is a shelf, its description starting with the lane's tag (`p4-lane.ps1 tag -Lane
   <lane>`): `[p4-lane lane-<n> task <id>] <the task's title>`; its number in your report.
 
@@ -107,15 +127,20 @@ p4-lane.ps1 prune   [-Root <lanes' folder> | -Base <base>] [-Days 14]   free lan
   title, `[p4-lane lane-<n> task <id>] <the task's title>` (lane-<n> the lane folder's name, the
   task the lock's -Task; `p4-lane.ps1 tag` prints it), `p4 change -i`, `p4 reopen -c <CL> //<its
   client>/...`, `p4 shelve -c <CL>`; it reports the CL.
+- On the hand-off the coordinator releases the lane at once: the shelf holds the work, and
+  unshelving it needs no lane. It checks the shelf (`p4 describe -S -s <CL>`), gives the lane back
+  its depot files, `p4 -c <its client> revert -c <CL> //<its client>/...` (the shelf kept), then
+  `p4-lane.ps1 release`. The lane is free for the next task while the shelf waits for the merge.
 - The tag tells a lane's shelf apart in P4V or Swarm. All of them: `p4 changes -s shelved -l -u
   <user> | findstr /c:"[p4-lane"`; one lane's: `p4 changes -s shelved -c <its client>` (`list`
   shows each lane's).
 - The coordinator unshelves it into the user's workspace, in a pending changelist of theirs (`p4
   change -o`, `-i` first): `p4 unshelve -s <CL> -c <theirs>`, resolves, and shows the user the
   result.
-- After the merge it takes the shelf away and gives the lane back its depot files: `p4 -c <its
-  client> shelve -d -c <CL>`, `revert -c <CL> //<its client>/...`, `change -d <CL>`; then
-  `p4-lane.ps1 release`. `prune` removes lanes free for 14 days.
+- After the merge it takes the shelf away: `p4 -c <its client> shelve -d -c <CL>`, `change -d
+  <CL>` (only that changelist, though the lane may be another task's by then). `prune` removes lanes
+  free for 14 days; `prune -MinFreeGB <n>` then free lanes, least recently used first, until the
+  drive has n GB free.
 - It leaves their changelist to them: they submit, no agent does.
 
 ## Unreal Engine projects

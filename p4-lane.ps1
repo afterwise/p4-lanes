@@ -22,7 +22,7 @@ path: refused, exit 1).
 
   p4-lane.ps1 make    -Lane D:\Projects\UnrealGame-lanes\lane-1 -Client <user>-lane-1 -Base D:\Projects\UnrealGame
                       [-Folders a/b,c/d] [-BuildFolders build,obj] [-SyncWhole a/gen]
-                      [-UnrealEngine | -UnrealEngine:$false] [-Task 379 -Agent <id>]
+                      [-UnrealEngine | -UnrealEngine:$false] [-Task 379 -Agent <id>] [-New] [-MinFreeGB 150]
       plans the lane from the base's tree (its depot path by p4 where), says the user's open files
       (p4 opened) and the rules it plans by, writes the client (p4 client -i), takes away junctions
       the plan no longer has, makes the real folders and junctions, verifies, and only then syncs
@@ -31,23 +31,33 @@ path: refused, exit 1).
       kept, its rules and lists the plan's unless given again (a build folder no longer planned is
       kept, and said). -Task/-Agent: the lane's lock taken (.p4-lane.json). Refused when the base
       names no client, is outside that client's root, or when -Lane is the user's client's root or
-      AltRoot, inside it or holds it.
+      AltRoot, inside it or holds it; again on a lane not locked by this -Task while its client
+      still has files open (a shelved task's: revert them, the shelf keeps them).
+      A new lane (no lane at -Lane yet) is refused while a lane beside it is free (reuse it: make
+      it again with the task's folders), unless -New; and while its drive has less free space than
+      a build takes, -MinFreeGB (by default 150 with the Unreal rules, 10 with the generic ones; 0:
+      not checked): said with the lanes' sizes and the free ones to prune.
   p4-lane.ps1 verify  -Lane D:\Projects\UnrealGame-lanes\lane-1
       no build folder of the lane's plan resolves outside the lane, and no junction covers files the
       lane's have list holds (p4 sync -n: a sync would delete the base's copies through it)
   p4-lane.ps1 release -Lane D:\Projects\UnrealGame-lanes\lane-1
-      the lock released (its date kept for prune)
+      the lock released (its date kept for prune and list), as soon as the lane's shelf is handed
+      back; files its client still has open are said (revert them: the shelf keeps them)
   p4-lane.ps1 tag     -Lane D:\Projects\UnrealGame-lanes\lane-1
       the tag a shelf's description starts with, from the lock: [p4-lane lane-1 task 379]
-  p4-lane.ps1 list    [-Root D:\Projects\UnrealGame-lanes | -Base D:\Projects\UnrealGame]
-      each lane in -Root (by default the lanes' folder of -Base, else of the folder it runs in):
-      client, rules, lock, task, last release, open shelves (p4 changes -s shelved -c <client>),
-      junctions over files its have list holds (heldUnderJunctions: make again)
+  p4-lane.ps1 list    [-Root D:\Projects\UnrealGame-lanes | -Base D:\Projects\UnrealGame] [-Total]
+      each lane in -Root (by default the lanes' folder of -Base, else of the folder it runs in),
+      free ones first, most recently used first: its state (free, or locked by <task> <agent>), its
+      last use (taken, released, else made), its size on disk (junctions not followed), client,
+      rules, the last task's folders, open shelves (p4 changes -s shelved -c <client>), junctions
+      over files its have list holds (heldUnderJunctions: make again). -Total: then the lanes' sum
+      and the drive's free space.
   p4-lane.ps1 remove  -Lane D:\Projects\UnrealGame-lanes\lane-1 -Client <user>-lane-1 [-Base D:\Projects\UnrealGame]
       p4 revert -k, client -d, junctions removed one by one (never walked), then the folder. p4's
       settings from -Base, else from the base the lane's plan names, else from the folder it runs in.
-  p4-lane.ps1 prune   [-Root D:\Projects\UnrealGame-lanes | -Base D:\Projects\UnrealGame] [-Days 14]
-      remove every free lane unused for -Days
+  p4-lane.ps1 prune   [-Root D:\Projects\UnrealGame-lanes | -Base D:\Projects\UnrealGame] [-Days 14] [-MinFreeGB 150]
+      remove every free lane unused for -Days; with -MinFreeGB, then free lanes least recently
+      used first while the drive has less free space than that
 
 Rules the plan follows:
 - Synced whole, real: -Folders (what the task changes) and -SyncWhole (depot-relative folders a
@@ -90,7 +100,8 @@ param(
     [Parameter(Position = 0, Mandatory)][ValidateSet('make', 'verify', 'release', 'tag', 'list', 'remove', 'prune')][string]$Command,
     [string]$Lane, [string]$Client, [string]$Base, [string[]]$Folders = @(),
     [string[]]$BuildFolders = @(), [string[]]$SyncWhole = @(), [switch]$UnrealEngine,
-    [string]$Task = '', [string]$Agent = '', [string]$Root, [int]$Days = 14
+    [string]$Task = '', [string]$Agent = '', [string]$Root, [int]$Days = 14,
+    [switch]$New, [double]$MinFreeGB = 0, [switch]$Total
 )
 $ErrorActionPreference = 'Continue'   # (p4 writes 'no such file' to stderr: not an error here)
 function Split-List($a) {   # (powershell -File passes a,b as one string)
@@ -131,7 +142,7 @@ function P4Dirs([string[]]$rels) {   # depot child folder names of each rel, bat
     $map
 }
 function Lock-Path { Join-Path $Lane '.p4-lane.json' }
-function Read-Lock { $p = Lock-Path; if (Test-Path $p) { Get-Content $p -Raw | ConvertFrom-Json } }
+function Read-Lock([string]$at = $Lane) { $p = Join-Path $at '.p4-lane.json'; if (Test-Path $p) { Get-Content $p -Raw | ConvertFrom-Json } }
 function Get-Clients([string[]]$p4args) {   # p4 -ztag clients <args>: each client's name and root
     $c = $null
     foreach ($l in (p4 -ztag clients @p4args 2>$null)) {
@@ -327,10 +338,37 @@ function Get-Held($paths, $junctions) {   # junction (of $junctions) -> the pend
     $held
 }
 function Get-LaneHeld($plan) {   # for verify and list: the lane's linked junctions over files its have list holds (a sync would delete them in the base); $null: no client found (p4's settings the base's)
-    $c =Get-Clients @('-E', '*-lane-*') | Where-Object { $_.root -and (Test-Under $_.root $Lane) -and (Test-Under $Lane $_.root) } | Select-Object -First 1 -ExpandProperty client
+    $c = Find-Client $Lane $plan
     if (-not $c) { return $null }
     Get-Held @(Get-Pending $c "//$c/...") @($plan.junctions | Where-Object { Test-Junction (Join-Path $Lane $_) })
 }
+$LaneClients = $null
+function Find-Client([string]$at, $plan) {   # a lane's client: its plan's, else the one (*-lane-*) whose root it is (p4's settings the base's)
+    if ($plan -and $plan.client) { return $plan.client }
+    if ($null -eq $script:LaneClients) { $a = @('-E', '*-lane-*'); if ($env:P4USER) { $a = @('-u', $env:P4USER) + $a }; $script:LaneClients = @(Get-Clients $a) }
+    $script:LaneClients | Where-Object { $_.root -and (Test-Under $_.root $at) -and (Test-Under $at $_.root) } | Select-Object -First 1 -ExpandProperty client
+}
+function Get-Bytes([string]$p) {   # the size of a folder's own files, junctions not followed
+    $n = 0L; $stack = [Collections.Generic.Stack[IO.DirectoryInfo]]::new(); $stack.Push([IO.DirectoryInfo]::new($p))
+    while ($stack.Count) {
+        $d = $stack.Pop()
+        try { foreach ($e in $d.EnumerateFileSystemInfos()) { if ($e.Attributes -band $RP) { continue }; if ($e -is [IO.DirectoryInfo]) { $stack.Push($e) } else { $n += $e.Length } } } catch { }
+    }
+    $n
+}
+function GB([double]$n) { [Math]::Round($n / 1GB, 1) }
+function Get-FreeBytes([string]$p) { ([IO.DriveInfo]::new([IO.Path]::GetPathRoot($p))).AvailableFreeSpace }
+function Get-Lanes([string]$dir) {   # each lane in $dir: lock, plan, free or not, last use, size on disk; free ones first, most recently used first
+    $all = foreach ($d in Get-ChildItem $dir -Directory -ErrorAction SilentlyContinue) {
+        $pf = Join-Path $d.FullName '.p4-lane-plan.json'; if (-not (Test-Path $pf)) { continue }
+        $l = Read-Lock $d.FullName; $free = -not ($l -and $l.taken)
+        $last, $how = if (-not $free) { [datetime]$l.taken, 'taken' } elseif ($l -and $l.released) { [datetime]$l.released, 'released' } else { $d.LastWriteTime, 'made' }
+        [pscustomobject]@{ lane = $d.FullName; lock = $l; plan = (Get-Content $pf -Raw | ConvertFrom-Json); free = $free; last = $last; how = $how; bytes = Get-Bytes $d.FullName }
+    }
+    @($all | Sort-Object @{ e = { -not $_.free } }, @{ e = { $_.last }; Descending = $true })
+}
+function Get-State($x) { if ($x.free) { 'free' } else { "locked by task $($x.lock.task)$(if ($x.lock.agent) { " agent $($x.lock.agent)" })" } }
+function Format-Lane($x) { "$(Split-Path $x.lane -Leaf) ($(Get-State $x), $(GB $x.bytes) GB, last used $($x.last.ToString('yyyy-MM-dd HH:mm')))" }
 
 switch ($Command) {
     'make' {
@@ -358,6 +396,29 @@ switch ($Command) {
         if ($BuildFolders.Count) { $rules += ", -BuildFolders $($BuildFolders -join ',')" }
         if ($SyncWhole.Count) { $rules += ", -SyncWhole $($SyncWhole -join ',')" }
         $rules + $(if ($old -and $old.profile -and -not $script:Given.ContainsKey('UnrealEngine')) { ": the lane's plan's" })
+        if ($old -and -not ($lock -and $lock.taken)) {   # a free lane: a shelved task's files reverted first (the shelf keeps them)
+            $open = @(p4 -ztag -c $Client opened 2>$null | Where-Object { $_ -like '... change *' } | ForEach-Object { $_.Substring(11).Trim() })
+            if ($open.Count) { "refusing: $Client still has $($open.Count) files open (changes $(@($open | Sort-Object -Unique) -join ', ')): a task's work left in a free lane? Its shelf keeps it: revert them (p4 -c $Client revert -c <CL> //$Client/...), then make again"; exit 2 }
+        }
+        if (-not $old) {   # a new lane: none free beside it, and room on its drive for a build
+            $lanes = @(Get-Lanes (Split-Path $Lane))
+            $free = @($lanes | Where-Object { $_.free })
+            if ($free.Count -and -not $New) {
+                $f = $free[0]; $fc = Find-Client $f.lane $f.plan
+                "refusing: a new lane at $Lane while $($free.Count) beside it $(if ($free.Count -eq 1) { 'is' } else { 'are' }) free: $(@($free | ForEach-Object { Format-Lane $_ }) -join '; '). Reuse one, its build kept (a new lane builds from scratch): make it again with the task's folders, -Lane $($f.lane)$(if ($fc) { " -Client $fc" }). -New makes a new one all the same"
+                exit 2
+            }
+            $need = if ($script:Given.ContainsKey('MinFreeGB')) { $MinFreeGB } elseif ($kind -eq 'unreal') { 150 } else { 10 }
+            $have = Get-FreeBytes $Lane; $drive = [IO.Path]::GetPathRoot($Lane)
+            if ($need -gt 0 -and $have -lt $need * 1GB) {
+                $sum = ($lanes | Measure-Object bytes -Sum).Sum
+                $prune = @($free | Sort-Object last)   # (least recently used first)
+                "refusing: a new lane at $Lane`: $drive has $(GB $have) GB free, less than a build takes (-MinFreeGB $need)." +
+                $(if ($lanes.Count) { " The lanes beside it, $(GB $sum) GB: $(@($lanes | ForEach-Object { Format-Lane $_ }) -join '; ')." } else { '' }) +
+                $(if ($prune.Count) { " Free lanes to remove, least recently used first: $(@($prune | ForEach-Object { Split-Path $_.lane -Leaf }) -join ', ') (p4-lane.ps1 remove -Lane <lane> -Client <its client>, or prune -MinFreeGB $need); or reuse one." } else { " No lane is free to remove: wait for one to be released, or make room on $drive." })
+                exit 2
+            }
+        }
         $t0 = Get-Date
         $plan = New-Plan $kind $why
         if ($old) {   # build folders the new plan no longer has: kept, never emptied (a junction only where the plan links one and no file is left)
@@ -404,6 +465,7 @@ switch ($Command) {
             } elseif (Test-Path -LiteralPath $dst) { $deferred.Add($j); continue }   # a task's folder before: after the sync
             $null = New-Item -ItemType Junction -Path $dst -Target $to; $made++
         }
+        $plan | Add-Member -Force client $Client
         $plan | ConvertTo-Json -Depth 3 -Compress | Set-Content (Join-Path $Lane '.p4-lane-plan.json') -Encoding utf8
         $bad = Test-Lane $plan
         if ($bad) { $bad | Out-Host; throw 'not synced: a build folder resolves outside the lane' }
@@ -448,6 +510,12 @@ switch ($Command) {
         $lock | Add-Member -Force taken $null; $lock | Add-Member -Force released (Get-Date).ToString('s')
         $lock | ConvertTo-Json | Set-Content (Lock-Path) -Encoding utf8
         "$Lane released"
+        $pf = Join-Path $Lane '.p4-lane-plan.json'; $plan = if (Test-Path $pf) { Get-Content $pf -Raw | ConvertFrom-Json }
+        if ($plan -and $plan.base -and [IO.Directory]::Exists($plan.base)) {   # (p4's settings as the base has them)
+            $null = Use-Base $plan.base; $c = Find-Client $Lane $plan
+            $open = if ($c) { @(p4 -ztag -c $c opened 2>$null | Where-Object { $_ -like '... change *' } | ForEach-Object { $_.Substring(11).Trim() }) } else { @() }
+            if ($open.Count) { "$c still has $($open.Count) files open (changes $(@($open | Sort-Object -Unique) -join ', ')): once shelved, revert them before the lane's next task (p4 -c $c revert -c <CL> //$c/...): the shelf keeps them" }
+        }
     }
     'tag' {
         if (-not $Lane) { 'tag needs -Lane'; exit 1 }
@@ -456,13 +524,17 @@ switch ($Command) {
     }
     'list' {
         $Root = Find-Root
-        $user = if ($env:P4USER) { $env:P4USER } else { '*' }; $clients = @(Get-Clients @('-u', $user, '-E', "$user-lane-*"))
-        foreach ($d in Get-ChildItem $Root -Directory -ErrorAction SilentlyContinue | Where-Object { Test-Path (Join-Path $_.FullName '.p4-lane-plan.json') }) {
-            $Lane = $d.FullName; $l = Read-Lock; $pl = Get-Content (Join-Path $Lane '.p4-lane-plan.json') -Raw | ConvertFrom-Json
-            $c = $clients | Where-Object { $_.root -and (Test-Under $_.root $Lane) -and (Test-Under $Lane $_.root) } | Select-Object -First 1
-            $sh = if ($c) { @(p4 -ztag changes -s shelved -c $c.client 2>$null | Where-Object { $_ -like '... change *' } | ForEach-Object { $_.Substring(11).Trim() }) -join ',' }
-            $hj = if ($c) { @((Get-Held @(Get-Pending $c.client "//$($c.client)/...") @($pl.junctions | Where-Object { Test-Junction (Join-Path $Lane $_) })).Keys) -join ',' }   # (make again fixes them)
-            [pscustomobject]@{ lane = $Lane; client = $c.client; rules = $pl.profile; taken = [bool]($l -and $l.taken); task = $l.task; agent = $l.agent; released = $l.released; folders = ($l.folders -join ','); shelves = $sh; heldUnderJunctions = $hj }
+        $lanes = @(Get-Lanes $Root)
+        foreach ($x in $lanes) {
+            $Lane = $x.lane; $l = $x.lock; $pl = $x.plan; $c = Find-Client $Lane $pl
+            $sh = if ($c) { @(p4 -ztag changes -s shelved -c $c 2>$null | Where-Object { $_ -like '... change *' } | ForEach-Object { $_.Substring(11).Trim() }) -join ',' }
+            $hj = if ($c) { @((Get-Held @(Get-Pending $c "//$c/...") @($pl.junctions | Where-Object { Test-Junction (Join-Path $Lane $_) })).Keys) -join ',' }   # (make again fixes them)
+            [pscustomobject]@{ lane = $Lane; state = Get-State $x; lastUsed = "$($x.last.ToString('yyyy-MM-dd HH:mm')) $($x.how)$(if ($x.free -and $l.task) { " (task $($l.task))" })"; sizeGB = GB $x.bytes
+                client = $c; rules = $pl.profile; folders = ($l.folders -join ','); shelves = $sh; heldUnderJunctions = $hj }
+        }
+        if ($Total) {
+            $nf = @($lanes | Where-Object { $_.free }).Count; $drive = [IO.Path]::GetPathRoot($Root)
+            [pscustomobject]@{ lanes = "$($lanes.Count) ($nf free, $($lanes.Count - $nf) locked)"; sizeGB = GB (($lanes | Measure-Object bytes -Sum).Sum); drive = $drive; driveFreeGB = GB (Get-FreeBytes $Root); driveSizeGB = GB ([IO.DriveInfo]::new($drive)).TotalSize }
         }
     }
     'remove' {
@@ -484,14 +556,24 @@ switch ($Command) {
     }
     'prune' {
         $Root = Find-Root
-        foreach ($d in Get-ChildItem $Root -Directory -ErrorAction SilentlyContinue | Where-Object { Test-Path (Join-Path $_.FullName '.p4-lane-plan.json') }) {
-            $Lane = $d.FullName; $l = Read-Lock
-            if ($l -and $l.taken) { continue }
-            $last = if ($l -and $l.released) { [datetime]$l.released } else { $d.LastWriteTime }
-            if (((Get-Date) - $last).TotalDays -lt $Days) { continue }
-            $Client = Get-Clients @('-E', '*-lane-*') | Where-Object { $_.root -and (Test-Under $_.root $Lane) -and (Test-Under $Lane $_.root) } | Select-Object -First 1 -ExpandProperty client
-            if (-not $Client) { "$Lane`: no client has it as its root; left"; continue }
-            & $PSCommandPath remove -Lane $Lane -Client $Client
+        $free = @(Get-Lanes $Root | Where-Object { $_.free } | Sort-Object last)   # (least recently used first)
+        $left = [Collections.Generic.List[object]]::new()
+        foreach ($x in $free) {
+            if (((Get-Date) - $x.last).TotalDays -lt $Days) { $left.Add($x); continue }
+            $c = Find-Client $x.lane $x.plan
+            if (-not $c) { "$($x.lane): no client has it as its root; left"; continue }
+            & $PSCommandPath remove -Lane $x.lane -Client $c
+        }
+        if ($MinFreeGB -gt 0) {   # then free lanes least recently used first, while the drive has less free than that
+            foreach ($x in $left) {
+                $have = Get-FreeBytes $Root; if ($have -ge $MinFreeGB * 1GB) { break }
+                $c = Find-Client $x.lane $x.plan
+                if (-not $c) { "$($x.lane): no client has it as its root; left"; continue }
+                "$([IO.Path]::GetPathRoot($Root)) has $(GB $have) GB free, less than -MinFreeGB $MinFreeGB`: removing $(Format-Lane $x)"
+                & $PSCommandPath remove -Lane $x.lane -Client $c
+            }
+            $have = Get-FreeBytes $Root
+            if ($have -lt $MinFreeGB * 1GB) { "$([IO.Path]::GetPathRoot($Root)) has $(GB $have) GB free, still less than -MinFreeGB $MinFreeGB`: no free lane left to remove" }
         }
     }
 }

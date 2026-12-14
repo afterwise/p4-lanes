@@ -120,7 +120,7 @@ function P4Dirs([string[]]$rels) {   # depot child folder names of each rel, bat
     $map = @{}
     foreach ($r in $rels) { $map[$r.ToLower()] = [Collections.Generic.List[string]]::new() }
     for ($i = 0; $i -lt $rels.Count; $i += 100) {
-        $chunk = $rels[$i..([Math]::Min($i + 99, $rels.Count - 1))] | ForEach-Object { if ($_) { "$Depot/$_/*" } else { "$Depot/*" } }
+        $chunk = @($rels[$i..([Math]::Min($i + 99, $rels.Count - 1))] | ForEach-Object { if ($_) { "$Depot/$_/*" } else { "$Depot/*" } })   # (an array: @ of one string splats its characters)
         foreach ($l in (p4 -ztag dirs @chunk 2>$null)) {
             if ($l -notlike '... dir *') { continue }
             $rel = $l.Substring(8).Trim().Substring($Depot.Length + 1)

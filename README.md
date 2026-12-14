@@ -51,6 +51,18 @@ The folder holds:
   of project, name them (`-BuildFolders build,out,bin,obj`, `-SyncWhole` for folders a build writes
   into that hold versioned files).
 
+## Installing it as a skill
+
+Copy this folder, whole, where your agent finds skills:
+
+- Claude Code: `~/.claude/skills/p4-lanes/` (every project) or `<project>/.claude/skills/p4-lanes/`
+  (one project).
+- Another harness with skills in the same format: its skills folder.
+- A harness without skills: tell the agent to read `SKILL.md` in this folder before handing work to
+  subagents in your Perforce workspace.
+
+The script is found beside `SKILL.md`, so keep the two together.
+
 ## Unreal Engine projects
 
 The script finds an Unreal Engine project by itself (a *.uproject in the base, or the engine's
@@ -66,18 +78,6 @@ Name the folders your build writes: `-BuildFolders build,out,bin,obj` (folder na
 each lane's own, made empty) and `-SyncWhole` (depot-relative folders a build writes into that
 hold versioned files: synced whole). With neither, only the task's folders are real, so check
 where your build writes first. Each lane keeps its rules and lists for the next `make`.
-
-## Installing it as a skill
-
-Copy this folder, whole, where your agent finds skills:
-
-- Claude Code: `~/.claude/skills/p4-lanes/` (every project) or `<project>/.claude/skills/p4-lanes/`
-  (one project).
-- Another harness with skills in the same format: its skills folder.
-- A harness without skills: tell the agent to read `SKILL.md` in this folder before handing work to
-  subagents in your Perforce workspace.
-
-The script is found beside `SKILL.md`, so keep the two together.
 
 ## An example
 

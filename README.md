@@ -20,6 +20,11 @@ client of its own, beside your workspace, that builds on it.
   refuses a new lane while one is free, and while the drive has less free space than a build takes
   (a lane's build is its own, an Unreal editor's over 100 GB). A lane is free again as soon as its
   shelf is handed back. Lanes unused for two weeks are pruned.
+- **One task at a time.** A lane's lock names the task holding it. `make` takes it before it
+  writes or syncs anything (and gives it back if it fails), so two makes never run on one lane: the
+  same task may make its lane again, another task's make is refused, naming the holder. `release`
+  is refused for another task's lane (`-Force` frees one whose agent is gone), and `assign` reserves
+  a lane for a task before it's handed on.
 
 A lane for a task in `Game/Source/Inventory`:
 
@@ -38,8 +43,8 @@ The folder holds:
 
 - `SKILL.md`: the skill, what an agent reads (the lanes, the cautions, the commands, the rules for
   the coordinator and for an agent in a lane, the shelf hand-off).
-- `p4-lane.ps1`: the script that makes, verifies, lists, releases, removes and prunes lanes. Its
-  head documents every command and the rules it builds a lane by.
+- `p4-lane.ps1`: the script that makes, verifies, lists, assigns, releases, removes and prunes
+  lanes. Its head documents every command and the rules it builds a lane by.
 
 ## Requirements
 
@@ -96,7 +101,9 @@ then unshelves it into a pending changelist of yours and deletes the shelf:
 
 ```
 p4-lane.ps1 list    -Base D:\Projects\UnrealGame -Total         each lane free or locked (before you sync), free first; last use, size, shelves
-p4-lane.ps1 release -Lane D:\Projects\UnrealGame-lanes\lane-1   free again, its build kept
+p4-lane.ps1 release -Lane D:\Projects\UnrealGame-lanes\lane-1 -Task 12   free again, its build kept
+p4-lane.ps1 release -Lane D:\Projects\UnrealGame-lanes\lane-1 -Force     whatever task holds it (its agent gone)
+p4-lane.ps1 assign  -Lane D:\Projects\UnrealGame-lanes\lane-2 -Task 14   reserved: only task 14's make takes it
 p4-lane.ps1 prune   -Base D:\Projects\UnrealGame                lanes unused for 14 days removed
 p4-lane.ps1 prune   -Base D:\Projects\UnrealGame -MinFreeGB 300 then free lanes, least recently used first, until 300 GB are free
 ```
@@ -114,6 +121,10 @@ folders            : Game/Source/Inventory
 shelves            :
 heldUnderJunctions :
 ```
+
+A lane's state is `free`, `locked by task 12 agent inv` or `assigned to task 14`. A make or release
+by a task that doesn't hold the lane is refused, naming the task that does: once a lane is another
+task's, its previous agent asks for a lane of its own.
 
 A new lane is refused while one is free (`-New` makes one all the same) and while the drive has
 less free space than a build takes (`-MinFreeGB`, 150 for an Unreal project, 10 otherwise).

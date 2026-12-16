@@ -57,7 +57,8 @@ In this skill's folder (its head says the rest):
 ```
 powershell -ExecutionPolicy Bypass -File "<this skill's folder>\p4-lane.ps1" make -Lane D:\Projects\UnrealGame-lanes\lane-1 -Client <user>-lane-1 -Base <the project's folder in the user's workspace> -Folders <the task's folders, depot-relative, comma-separated> -Task <the task's id> -Agent <the subagent's id>
 p4-lane.ps1 verify  -Lane <lane>               no build folder resolves outside the lane, no junction over held files
-p4-lane.ps1 release -Lane <lane>               the lock released (its date kept for prune)
+p4-lane.ps1 assign  -Lane <lane> -Task <id> [-Agent <id>]   reserved for a task: only its make takes the lane
+p4-lane.ps1 release -Lane <lane> -Task <id> [-Force]        the lock released, by its task (its date kept for prune); -Force: another's
 p4-lane.ps1 tag     -Lane <lane>               its shelf's tag (the lock's): [p4-lane lane-1 task 12]
 p4-lane.ps1 list    [-Root <lanes' folder> | -Base <base>] [-Total]   each lane: free or locked by <task> <agent>, last use, size, client, shelves
 p4-lane.ps1 remove  -Lane <lane> -Client <client>
@@ -73,14 +74,20 @@ p4-lane.ps1 prune   [-Root <lanes' folder> | -Base <base>] [-Days 14] [-MinFreeG
   junctions for the rest, refuses to sync while any build folder resolves through a junction, and
   takes junctions away before a sync could write through them. Again on a lane, it re-points it to
   new folders, its build folders kept (the build is incremental). With -Task and -Agent it takes the
-  lane's lock (any labels you track the task and the subagent by).
+  lane's lock (any labels you track the task and the subagent by) first, before it writes or syncs
+  anything, and gives it back if it fails: two makes on one lane never run at once. The same -Task
+  may make its lane again; another task's make is refused, naming the task holding it (taken, or
+  assigned to it), and so is a make without -Task.
+- The lock is the task's: `release -Task <id>` is refused for another task's lane (a lane given to
+  another task since), and `assign` for a lane another task holds. `release -Force` frees a lane
+  whatever holds it: only the coordinator or the user, once the agent holding it is gone.
 - `make` on a path with no lane yet refuses while a lane beside it is free (it names them: make one
   of those again instead), unless `-New`, and while the drive has less free space than a build
   takes, `-MinFreeGB` (150 with the Unreal rules, 10 otherwise), naming the lanes' sizes and the free
   ones to remove. Again on a free lane, it refuses while its client still has files open (a task's
   left behind: revert them, its shelf keeps them).
-- `list` puts free lanes first, most recently used first; `-Total` adds the lanes' sum and the
-  drive's free space.
+- `list` puts free lanes first, most recently used first, each `free`, `locked by task <id>` or
+  `assigned to task <id>`; `-Total` adds the lanes' sum and the drive's free space.
 - The build folders: in an Unreal Engine project `make` finds them by itself (Unreal Engine projects
   below); in another kind, name them: `-BuildFolders` the folder names a build writes, matched at
   any depth (made empty, never synced), `-SyncWhole` depot-relative folders a build writes into
@@ -95,10 +102,14 @@ p4-lane.ps1 prune   [-Root <lanes' folder> | -Base <base>] [-Days 14] [-MinFreeG
 ## Handing a task on (the coordinator)
 
 - Only the coordinator picks and makes lanes, before handing the task on; a subagent never runs
-  `make`, `release`, `remove` or `prune`.
+  `release`, `remove` or `prune`, nor `make` but on the one lane its brief tells it to make.
 - Run `p4-lane.ps1 list` and take a free lane (`state : free`; the most recent one used for
   overlapping folders, else the first listed), `make` it again with the task's folders, -Task and
-  -Agent, and tell the subagent its lane and client.
+  -Agent, and tell the subagent its lane and client. To leave the make to the subagent, `assign
+  -Lane <lane> -Task <id>` first (no other task's make takes it then) and say so in its brief.
+- One lane, one task: once a lane is handed to another task, don't send its previous agent work that
+  needs a lane (a follow-up, a fix after review): give it a free lane of its own, made with its
+  task's -Task, or wait for the lane's new task to hand back.
 - A new lane only when none is free (`make` refuses one while a lane is free; `-New` only when a
   free lane can't be used): its first build is from scratch (copying another lane's build output
   doesn't help: everything is built again), and it takes a build's room on the drive. When `make`
@@ -108,7 +119,8 @@ p4-lane.ps1 prune   [-Root <lanes' folder> | -Base <base>] [-Days 14] [-MinFreeG
   never makes a lane); work, build and test in the lane; p4 edit before changing a file (p4 add for
   new ones); never sync, submit or touch another client; skip junctions walking the tree; at the
   end, shelve (below) and report the CL.
-- Release the lane as soon as its shelf is handed back (below), not after the merge.
+- Release the lane as soon as its shelf is handed back (below), not after the merge: `release -Lane
+  <lane> -Task <its task>`. `-Force` only for a lane whose agent is gone (stopped, crashed).
 
 ## Working in a lane (the subagent)
 
@@ -116,8 +128,13 @@ p4-lane.ps1 prune   [-Root <lanes' folder> | -Base <base>] [-Days 14] [-MinFreeG
   changing a file.
 - Never sync, submit, revert another's files or touch the user's workspace. The lane's other folders
   are junctions into the user's workspace: read them, never write there.
-- Never make, release or remove a lane, yours or another: the coordinator gave you yours. No lane
-  given: ask for one.
+- Your lane is the one your brief names, and only that one, taken once: the coordinator made it for
+  you, or your brief tells you to make it (with your task's -Task: `make` refuses a lane another
+  task holds, and you never work around that). Never release or remove a lane, yours or another. No
+  lane given: ask for one.
+- Once your shelf is handed back your lane is released, and may be another task's: never run `make`
+  on it again, never work in it. A follow-up that needs a lane (a message waking you later, a fix
+  after review): ask the coordinator for a lane.
 - Your hand-off is a shelf, its description starting with the lane's tag (`p4-lane.ps1 tag -Lane
   <lane>`): `[p4-lane lane-<n> task <id>] <the task's title>`; its number in your report.
 
@@ -130,7 +147,8 @@ p4-lane.ps1 prune   [-Root <lanes' folder> | -Base <base>] [-Days 14] [-MinFreeG
 - On the hand-off the coordinator releases the lane at once: the shelf holds the work, and
   unshelving it needs no lane. It checks the shelf (`p4 describe -S -s <CL>`), gives the lane back
   its depot files, `p4 -c <its client> revert -c <CL> //<its client>/...` (the shelf kept), then
-  `p4-lane.ps1 release`. The lane is free for the next task while the shelf waits for the merge.
+  `p4-lane.ps1 release -Lane <lane> -Task <its task>`. The lane is free for the next task while the
+  shelf waits for the merge, and no longer the subagent's.
 - The tag tells a lane's shelf apart in P4V or Swarm. All of them: `p4 changes -s shelved -l -u
   <user> | findstr /c:"[p4-lane"`; one lane's: `p4 changes -s shelved -c <its client>` (`list`
   shows each lane's).
